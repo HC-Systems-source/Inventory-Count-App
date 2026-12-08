@@ -33,8 +33,19 @@ www/
 .gradle/
 *.apk
 
+# Personal Claude Code settings (not shared with the team)
+.claude/settings.local.json
+
 # Item data, backups and temporary files (stay local)
 Item00.csv
+Item01.csv
+HomeCartel-Bin-Template-BAESA.csv
 backup_*
 *.csv.bak
 image*.png
+
+# Secrets (Zoho API credentials, DB connection strings, etc.)
+.env
+.env.*
+server/.env
+.mcp.json

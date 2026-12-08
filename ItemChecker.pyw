@@ -1,7 +1,8 @@
 """Item Checker - desktop app.
 
-Stores the item list in a SQLite database (items.db, next to this file) and checks
-the Physical Stock of each item against the counts of two verifiers.
+Stores the item list in a SQLite database (items.db, next to this file). Each item's
+Opening Stock Qty is never typed in — it is derived from Counter/Verifier bin counts
+entered per bin location, matching per bin to flag mismatches.
 Import/export: CSV, Excel (.xlsx), and SQLite (.db) backup/restore.
 
 Shared mode: when SUPABASE_URL and SUPABASE_ANON_KEY are set, the item list lives in
@@ -44,9 +45,9 @@ WEB_URL = 'https://yhelie08.github.io/Item-List/'
 CACHE_PATH = os.environ.get('ITEMCHECKER_CACHE') or os.path.join(APP_DIR, 'items_online_cache.db')
 SESSION_PATH = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'ItemChecker', 'session.json')
 
-HEADERS = ['Item Name', 'SKU', 'ItemRef', 'Warehouse', 'Bin Location', 'Physical Stock QTY',
-           'Verifier 1 Count', 'Verifier 2 Count', 'Active']
-STATUSES = ['MISMATCH', 'TO COUNT', 'MATCH', 'NO STOCK']
+HEADERS = ['Item Name', 'SKU', 'ItemRef', 'Warehouse', 'Bin Location', 'Opening Stock Qty', 'Active']  # export only — see IMPORT_HEADERS
+IMPORT_HEADERS = ['Item Name', 'SKU', 'ItemRef', 'Warehouse', 'Bin Location', 'Active']  # Opening Stock Qty is never imported
+STATUSES = ['MISMATCH', 'TO COUNT', 'MATCH']
 
 # Older databases still have a committed_stock column; it is no longer used.
 SCHEMA = """
@@ -57,9 +58,8 @@ CREATE TABLE IF NOT EXISTS items (
   item_ref        TEXT    NOT NULL DEFAULT '',
   warehouse       TEXT    NOT NULL DEFAULT '',
   bin_location    TEXT    NOT NULL DEFAULT '',
+  category        TEXT    NOT NULL DEFAULT '',
   physical_stock  INTEGER NOT NULL DEFAULT 0 CHECK (physical_stock  >= 0),
-  verifier1_count INTEGER CHECK (verifier1_count >= 0),
-  verifier2_count INTEGER CHECK (verifier2_count >= 0),
   active          INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
   created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
@@ -68,26 +68,74 @@ CREATE TRIGGER IF NOT EXISTS trg_items_updated AFTER UPDATE ON items
 BEGIN
   UPDATE items SET updated_at = datetime('now','localtime') WHERE id = OLD.id;
 END;
+-- One row per bin an item was actually found/counted in; an item can span several bins.
+CREATE TABLE IF NOT EXISTS bin_counts (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id         INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  bin_location    TEXT    NOT NULL DEFAULT '',
+  counter_count   INTEGER CHECK (counter_count >= 0),
+  verifier_count  INTEGER CHECK (verifier_count >= 0),
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE TRIGGER IF NOT EXISTS trg_bin_counts_updated AFTER UPDATE ON bin_counts
+BEGIN
+  UPDATE bin_counts SET updated_at = datetime('now','localtime') WHERE id = OLD.id;
+END;
+-- Opening Stock Qty is never typed in by hand: it is always the sum of this item's Verifier counts
+-- across every bin it's been found in. These triggers keep items.physical_stock mirroring that sum
+-- so existing reports/exports that read physical_stock stay correct without changes.
+CREATE TRIGGER IF NOT EXISTS trg_bin_counts_stock_ins AFTER INSERT ON bin_counts
+BEGIN
+  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = NEW.item_id)
+  WHERE id = NEW.item_id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_bin_counts_stock_upd AFTER UPDATE ON bin_counts
+BEGIN
+  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = NEW.item_id)
+  WHERE id = NEW.item_id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_bin_counts_stock_del AFTER DELETE ON bin_counts
+BEGIN
+  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = OLD.item_id)
+  WHERE id = OLD.item_id;
+END;
 """
-# Items with stock are counted by two verifiers; an item with 0 stock gets its count typed into Physical Stock.
+# An item can be counted across several bins (bin_counts, one row per bin). Counter and Verifier
+# count each bin independently; the Verifier's count is the final/authoritative quantity for that
+# bin. physical_stock (Opening Stock Qty) is never set by hand — triggers above keep it equal to
+# the sum of all bins' Verifier counts, ready to upload as the item's opening stock in Zoho later.
 VIEW = """
 CREATE VIEW v_item_check AS
-SELECT id, item_name, sku, item_ref, warehouse, bin_location, physical_stock,
-       verifier1_count, verifier2_count, active,
-       CASE WHEN physical_stock = 0 THEN 'NO STOCK'
-            WHEN verifier1_count IS NULL OR verifier2_count IS NULL THEN 'TO COUNT'
-            WHEN verifier1_count = physical_stock AND verifier2_count = physical_stock THEN 'MATCH'
-            ELSE 'MISMATCH' END AS status,
-       updated_at
-FROM items;
+SELECT i.id, i.item_name, i.sku, i.item_ref, i.warehouse, i.bin_location, i.category, i.physical_stock, i.active,
+       COALESCE(bc.entry_count, 0) AS entry_count,
+       COALESCE(bc.pending_count, 0) AS pending_count,
+       COALESCE(bc.counted_total, 0) AS counted_total,
+       CASE WHEN COALESCE(bc.entry_count, 0) = 0 THEN 'TO COUNT'
+            WHEN bc.pending_count > 0 THEN 'TO COUNT'
+            WHEN bc.mismatched_count > 0 THEN 'MISMATCH'
+            ELSE 'MATCH' END AS status,
+       i.updated_at
+FROM items i
+LEFT JOIN (
+  SELECT item_id,
+         COUNT(*) AS entry_count,
+         SUM(CASE WHEN verifier_count IS NULL THEN 1 ELSE 0 END) AS pending_count,
+         SUM(COALESCE(verifier_count, 0)) AS counted_total,
+         SUM(CASE WHEN counter_count IS NOT NULL AND verifier_count IS NOT NULL
+                    AND counter_count <> verifier_count THEN 1 ELSE 0 END) AS mismatched_count
+  FROM bin_counts
+  GROUP BY item_id
+) bc ON bc.item_id = i.id;
 """
 
+# Opening Stock Qty is always 0 here — it's derived from bin_counts, never seeded directly.
 SAMPLE_ITEMS = [
-    ('Nordic Dining Chair', 'HC-CHR-001', 'A-01', 120, 120, 120, 1),
-    ('Oak Coffee Table', 'HC-TBL-014', 'A-02', 15, 15, 14, 1),
-    ('Rattan Floor Lamp', 'HC-LMP-077', '', 0, None, None, 0),
-    ('Linen Throw Pillow', 'HC-PLW-203', 'B-03', 40, None, None, 1),
-    ('Ceramic Vase Set', 'HC-DEC-310', 'B-04', 60, 60, None, 1),
+    ('Nordic Dining Chair', 'HC-CHR-001', 'A-01', 0, 1),
+    ('Oak Coffee Table', 'HC-TBL-014', 'A-02', 0, 1),
+    ('Rattan Floor Lamp', 'HC-LMP-077', '', 0, 0),
+    ('Linen Throw Pillow', 'HC-PLW-203', 'B-03', 0, 1),
+    ('Ceramic Vase Set', 'HC-DEC-310', 'B-04', 0, 1),
 ]
 
 PRESETS = [
@@ -95,11 +143,11 @@ PRESETS = [
 FROM v_item_check
 GROUP BY status
 ORDER BY CASE status WHEN 'MISMATCH' THEN 1 WHEN 'TO COUNT' THEN 2 WHEN 'MATCH' THEN 3 ELSE 4 END;"""),
-    ('Mismatch', """SELECT item_name, sku, bin_location, physical_stock, verifier1_count, verifier2_count
+    ('Mismatch', """SELECT item_name, sku, bin_location, physical_stock, counted_total
 FROM v_item_check
 WHERE status = 'MISMATCH'
 ORDER BY item_name;"""),
-    ('To count (active)', """SELECT item_name, sku, bin_location, physical_stock, verifier1_count, verifier2_count
+    ('To count (active)', """SELECT item_name, sku, bin_location, physical_stock, counted_total
 FROM v_item_check
 WHERE active = 1 AND status = 'TO COUNT'
 ORDER BY bin_location, item_name;"""),
@@ -107,33 +155,59 @@ ORDER BY bin_location, item_name;"""),
 FROM items
 WHERE active = 0
 ORDER BY item_name;"""),
-    ('Recently updated', """SELECT item_name, sku, physical_stock, verifier1_count, verifier2_count, updated_at
+    ('Recently updated', """SELECT item_name, sku, physical_stock, updated_at
 FROM items
 ORDER BY updated_at DESC
 LIMIT 20;"""),
+    ('Bin count entries', """SELECT i.item_name, i.sku, bc.bin_location, bc.counter_count, bc.verifier_count, bc.updated_at
+FROM bin_counts bc
+JOIN items i ON i.id = bc.item_id
+ORDER BY i.item_name, bc.bin_location;"""),
     ('Schema', "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%';"),
 ]
 
 
 def ensure_schema(conn):
-    """Create the tables, and upgrade databases made before the ItemRef / Warehouse / Bin / Verifier columns existed."""
+    """Create the tables, and upgrade databases made before the ItemRef / Warehouse / Bin columns existed."""
     conn.executescript(SCHEMA)
     have = [c[1] for c in conn.execute('PRAGMA table_info(items)')]
-    for col in ('item_ref', 'warehouse', 'bin_location'):
+    for col in ('item_ref', 'warehouse', 'bin_location', 'category'):
         if col not in have:
             conn.execute(f"ALTER TABLE items ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
-    for col in ('verifier1_count', 'verifier2_count'):
-        if col not in have:
-            conn.execute(f'ALTER TABLE items ADD COLUMN {col} INTEGER CHECK ({col} >= 0)')
     conn.executescript('DROP VIEW IF EXISTS v_item_check;' + VIEW)
 
 
-def count_status(physical, v1, v2):
-    if physical == 0:
-        return 'NO STOCK'
-    if v1 is None or v2 is None:
-        return 'TO COUNT'
-    return 'MATCH' if v1 == physical and v2 == physical else 'MISMATCH'
+# Bin Location picker for the counting card: hardcoded HC WH3 BAESA bins, grouped by zone,
+# filtered by the item's Category Name (from Zoho). A category with no known zone shows every bin.
+BIN_ZONES = {
+    "Chandelier": ["CH-ALE01-PL-BN01", "CH-ALE01-PL-BN02", "CH-ALE01-PL-BN03", "CH-ALE01-PL-BN04", "CH-ALE01-PL-BN05", "CH-ALE02-PL-BN01", "CH-ALE02-PL-BN02", "CH-ALE02-PL-BN03", "CH-ALE02-PL-BN04", "CH-ALE02-PL-BN05", "CH-ALE02-PL-BN06", "CH-ALE03-PL-BN01", "CH-ALE03-PL-BN02", "CH-ALE03-PL-BN03", "CH-ALE03-PL-BN04", "CH-ALE03-PL-BN05", "CH-ALE03-PL-BN06", "CH-ALE03-PL-BN07", "CH-ALE04-PL-BN01", "CH-ALE04-PL-BN02", "CH-ALE04-PL-BN03", "CH-ALE04-PL-BN04", "CH-ALE04-PL-BN05", "CH-ALE04-PL-BN06", "CH-ALE05-PL-BN01", "CH-ALE05-PL-BN02", "CH-ALE05-PL-BN03", "CH-ALE05-PL-BN04", "CH-ALE05-PL-BN05", "CH-ALE05-PL-BN06", "CH-ALE06-PL-BN01", "CH-ALE06-PL-BN02", "CH-ALE06-PL-BN03", "CH-ALE06-PL-BN04", "CH-ALE06-PL-BN05", "CH-ALE06-PL-BN06", "CH-ALE06-PL-BN07", "CH-ALE07-PL-BN01", "CH-ALE07-PL-BN02", "CH-ALE07-PL-BN03", "CH-ALE07-PL-BN04", "CH-ALE07-PL-BN05", "CH-ALE07-PL-BN06", "CH-ALE08-PL-BN01", "CH-ALE08-PL-BN02", "CH-ALE08-PL-BN03", "CH-ALE08-PL-BN04", "CH-ALE08-PL-BN05", "CH-ALE08-PL-BN06", "CH-ALE08-PL-BN07", "CH-ALE09-PL-BN01", "CH-ALE09-PL-BN02", "CH-ALE09-PL-BN03", "CH-ALE09-PL-BN04", "CH-ALE09-PL-BN05", "CH-ALE09-PL-BN06", "CH-ALE09-PL-BN07", "CH-ALE09-PL-BN08"],
+    "Pendant Light": ["PL-ALE01-PLBN01", "PL-ALE01-PLBN02", "PL-ALE01-PLBN03", "PL-ALE01-PLBN04", "PL-ALE01-PLBN05", "PL-ALE01-PLBN06", "PL-ALE01-PLBN07", "PL-ALE02-PLBN01", "PL-ALE02-PLBN02", "PL-ALE02-PLBN03", "PL-ALE02-PLBN04", "PL-ALE02-PLBN05", "PL-ALE02-PLBN06", "PL-ALE02-PLBN07", "PL-ALE03-PLBN01", "PL-ALE03-PLBN02", "PL-ALE03-PLBN03", "PL-ALE03-PLBN04", "PL-ALE03-PLBN05", "PL-ALE03-PLBN06", "PL-ALE03-PLBN07", "PL-ALE04-PLBN01", "PL-ALE04-PLBN02", "PL-ALE04-PLBN03", "PL-ALE04-PLBN04", "PL-ALE04-PLBN05", "PL-ALE04-PLBN06", "PL-ALE04-PLBN07", "PL-ALE05-PLBN01", "PL-ALE05-PLBN02", "PL-ALE05-PLBN03", "PL-ALE05-PLBN04", "PL-ALE05-PLBN05", "PL-ALE05-PLBN06", "PL-ALE05-PLBN07", "PL-ALE05-PLBN08", "PL-ALE05-PLBN09", "PL-ALE06-PLBN01", "PL-ALE06-PLBN02", "PL-ALE06-PLBN03", "PL-ALE06-PLBN04", "PL-ALE06-PLBN05", "PL-ALE06-PLBN06", "PL-ALE07-PLBN01", "PL-ALE07-PLBN02", "PL-ALE07-PLBN03", "PL-ALE07-PLBN04", "PL-ALE07-PLBN05", "PL-ALE07-PLBN06", "PL-ALE08-PLBN01", "PL-ALE08-PLBN02", "PL-ALE08-PLBN03", "PL-ALE08-PLBN04", "PL-ALE08-PLBN05", "PL-ALE08-PLBN06", "MZN2-PL-ALE01-PLBN01", "MZN2-PL-ALE01-PLBN02", "MZN2-PL-ALE01-PLBN03", "MZN2-PL-ALE01-PLBN04", "MZN2-PL-ALE01-PLBN05", "MZN2-PL-ALE01-PLBN06", "MZN2-PL-ALE01-PLBN07", "MZN2-PL-ALE02-PLBN01", "MZN2-PL-ALE02-PLBN02", "MZN2-PL-ALE02-PLBN03", "MZN2-PL-ALE02-PLBN04", "MZN2-PL-ALE02-PLBN05", "MZN2-PL-ALE02-PLBN06", "MZN2-PL-ALE02-PLBN07", "MZN2-PL-ALE03-PLBN01", "MZN2-PL-ALE03-PLBN02", "MZN2-PL-ALE03-PLBN03", "MZN2-PL-ALE03-PLBN04", "MZN2-PL-ALE03-PLBN05", "MZN2-PL-ALE03-PLBN06", "MZN2-PL-ALE03-PLBN07", "MZN2-PL-ALE04-PLBN01", "MZN2-PL-ALE04-PLBN02", "MZN2-PL-ALE04-PLBN03", "MZN2-PL-ALE04-PLBN04", "MZN2-PL-ALE04-PLBN05", "MZN2-PL-ALE04-PLBN06", "MZN2-PL-ALE04-PLBN07"],
+    "Wall Light": ["WL-ALE01-PLBIN01", "WL-ALE01-PLBIN02", "WL-ALE01-PLBIN03", "WL-ALE01-PLBIN04", "WL-ALE01-PLBIN05", "WL-ALE01-PLBIN06", "WL-ALE01-PLBIN07", "WL-ALE01-PLBIN08", "WL-ALE01-PLBIN09", "WL-ALE01-PLBIN10", "WL-ALE01-PLBIN11", "WL-ALE01-PLBIN12", "WL-ALE01-PLBIN13", "WL-ALE01-PLBIN14", "WL-ALE01-PLBIN15", "WL-ALE02-PLBIN01", "WL-ALE02-PLBIN02", "WL-ALE02-PLBIN03", "WL-ALE02-PLBIN04", "WL-ALE02-PLBIN05", "WL-ALE02-PLBIN06", "WL-ALE02-PLBIN07", "WL-ALE02-PLBIN08", "WL-ALE02-PLBIN09", "WL-ALE02-PLBIN10", "WL-ALE02-PLBIN11", "WL-ALE02-PLBIN12", "WL-ALE02-PLBIN13", "WL-ALE02-PLBIN14", "WL-ALE02-PLBIN15", "WL-ALE03-PLBIN01", "WL-ALE03-PLBIN02", "WL-ALE03-PLBIN03", "WL-ALE03-PLBIN04", "WL-ALE03-PLBIN05", "WL-ALE03-PLBIN06", "WL-ALE03-PLBIN07", "WL-ALE03-PLBIN08", "WL-ALE03-PLBIN09", "WL-ALE03-PLBIN10", "WL-ALE03-PLBIN11", "WL-ALE03-PLBIN12", "WL-ALE03-PLBIN13", "WL-ALE03-PLBIN14", "WL-ALE03-PLBIN15", "WL-ALE03-PLBIN16", "WL-ALE04-PLBIN01", "WL-ALE04-PLBIN02", "WL-ALE04-PLBIN03", "WL-ALE04-PLBIN04", "WL-ALE04-PLBIN05", "WL-ALE04-PLBIN06", "WL-ALE04-PLBIN07", "WL-ALE04-PLBIN08", "WL-ALE04-PLBIN09", "WL-ALE04-PLBIN10", "WL-ALE04-PLBIN11", "WL-ALE04-PLBIN12", "WL-ALE04-PLBIN13", "WL-ALE04-PLBIN14", "WL-ALE04-PLBIN15", "WL-ALE05-PLBIN01", "WL-ALE05-PLBIN02", "WL-ALE05-PLBIN03", "WL-ALE05-PLBIN04", "WL-ALE05-PLBIN05", "WL-ALE05-PLBIN06", "WL-ALE05-PLBIN07", "WL-ALE05-PLBIN08", "WL-ALE05-PLBIN09", "WL-ALE05-PLBIN10", "WL-ALE05-PLBIN11", "WL-ALE05-PLBIN12", "WL-ALE05-PLBIN13", "WL-ALE05-PLBIN14"],
+    "Table Lamp": ["TL-ALE01-PLBN01", "TL-ALE01-PLBN02", "TL-ALE01-PLBN03", "TL-ALE01-PLBN04", "TL-ALE01-PLBN05", "TL-ALE01-PLBN06", "TL-ALE01-PLBN07", "TL-ALE01-PLBN08", "TL-ALE01-PLBN09", "TL-ALE01-PLBN10", "TL-ALE02-PLBN01", "TL-ALE02-PLBN02", "TL-ALE02-PLBN03", "TL-ALE02-PLBN04", "TL-ALE02-PLBN05", "TL-ALE02-PLBN06", "TL-ALE02-PLBN07", "TL-ALE02-PLBN08", "TL-ALE02-PLBN09"],
+    "Floor Lamp": ["FL-ALE01-PLBN01", "FL-ALE01-PLBN02", "FL-ALE01-PLBN03", "FL-ALE01-PLBN04", "FL-ALE01-PLBN05", "FL-ALE01-PLBN06", "FL-ALE01-PLBN07", "FL-ALE02-PLBN01", "FL-ALE02-PLBN02", "FL-ALE02-PLBN03", "FL-ALE02-PLBN04", "FL-ALE02-PLBN05", "FL-ALE02-PLBN06", "FL-ALE02-PLBN07", "FL-ALE02-PLBN08"],
+    "Ceiling Light": ["CL-ALE01-PLBN01", "CL-ALE01-PLBN02", "CL-ALE01-PLBN03", "CL-ALE01-PLBN04", "CL-ALE01-PLBN05", "CL-ALE01-PLBN06", "CL-ALE02-PLBN01", "CL-ALE02-PLBN02", "CL-ALE02-PLBN03", "CL-ALE02-PLBN04", "CL-ALE02-PLBN05", "CL-ALE02-PLBN06"],
+}
+ALL_BINS = [b for bins in BIN_ZONES.values() for b in bins]
+CATEGORY_TO_ZONE = {
+    'Chandeliers': 'Chandelier',
+    'Cluster Chandeliers': 'Chandelier',
+    'Ceiling Lights': 'Ceiling Light',
+    'Semi Flush Mounted Lights': 'Ceiling Light',
+    'Wall Lights': 'Wall Light',
+    'Outdoor Wall Lights': 'Wall Light',
+    'Pendant Lights': 'Pendant Light',
+    'Outdoor Pendant Lights': 'Pendant Light',
+    'Floor Lamps': 'Floor Lamp',
+    'Outdoor Floor Lamps': 'Floor Lamp',
+    'Table Lamps': 'Table Lamp',
+    'Outdoor Table Lamps': 'Table Lamp',
+    'Rechargeable Table Lamps': 'Table Lamp',
+}
+
+
+def bins_for_category(category):
+    zone = CATEGORY_TO_ZONE.get((category or '').strip())
+    return BIN_ZONES[zone] if zone else ALL_BINS
 
 
 # ---------------------------------------------------------------- Import parsing
@@ -145,9 +219,7 @@ HEADER_ALIASES = {
     'warehouse': ['warehouse', 'warehousename', 'wh'],
     # Zoho Inventory: CF.Loc is used before Bin Name, which Zoho leaves blank unless bin tracking is on.
     'bin_location': ['binlocation', 'cfloc', 'loc', 'location', 'binname', 'bin'],
-    'physical_stock': ['physicalstockqty', 'physicalstock', 'physicalqty', 'physical', 'stockonhand', 'onhand', 'qtyonhand'],
-    'verifier1_count': ['verifier1count', 'verifier1'],
-    'verifier2_count': ['verifier2count', 'verifier2'],
+    'category': ['categoryname', 'category'],
     'active': ['active', 'isactive', 'status'],
 }
 
@@ -179,35 +251,11 @@ def cell_text(v):
     return str(v).strip()
 
 
-def parse_qty(v):
-    """Whole number >= anything; None if not a whole number. Blank = 0."""
-    if isinstance(v, bool):
-        return None
-    if isinstance(v, int):
-        return v
-    if isinstance(v, float):
-        return int(v) if v.is_integer() else None
-    s = re.sub(r'[,\s]', '', cell_text(v))
-    if s == '':
-        return 0
-    if not re.fullmatch(r'-?\d+(\.0+)?', s):
-        return None
-    return int(s.split('.')[0])
-
-
 def check_qty(label, v):
     if v is None:
         raise ValueError(f'{label} must be a whole number.')
     if v < 0:
         raise ValueError(f'{label} cannot be negative.')
-
-
-def parse_count(v):
-    """Verifier count: None when blank (not counted yet), -1 when not a whole number."""
-    if cell_text(v) == '':
-        return None
-    n = parse_qty(v)
-    return -1 if n is None else n
 
 
 def parse_active(v):
@@ -263,8 +311,7 @@ def split_sql(sql):
 
 # ---------------------------------------------------------------- Supabase
 
-FIELDS = ('item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'physical_stock',
-          'verifier1_count', 'verifier2_count', 'active')
+FIELDS = ('item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active')
 
 
 class CloudError(Exception):
@@ -408,12 +455,13 @@ class Store:
         is_new = not os.path.exists(path)
         self.conn = sqlite3.connect(path, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute('PRAGMA foreign_keys = ON')  # bin_counts rows cascade-delete with their item
         ensure_schema(self.conn)
         if is_new and seed:
             self.conn.execute('BEGIN')
             self.conn.executemany(
-                'INSERT INTO items (item_name, sku, bin_location, physical_stock, verifier1_count, verifier2_count, active) '
-                'VALUES (?,?,?,?,?,?,?)', SAMPLE_ITEMS)
+                'INSERT INTO items (item_name, sku, bin_location, physical_stock, active) '
+                'VALUES (?,?,?,?,?)', SAMPLE_ITEMS)
             self.conn.execute('COMMIT')
             self.sample_flag = True
 
@@ -505,45 +553,54 @@ class Store:
         return self.conn.execute('SELECT id, item_name, sku FROM items WHERE sku = ? AND id IS NOT ?',
                                  (sku, except_id)).fetchone()
 
-    def add_item(self, name, sku, item_ref, warehouse, bin_location, physical, active):
-        """Validate and insert a new item. Raises ValueError with a user message."""
+    def add_item(self, name, sku, item_ref, warehouse, bin_location, active):
+        """Validate and insert a new item. Raises ValueError with a user message.
+        physical_stock defaults to 0 — Opening Stock Qty is never typed in; it fills in as bins get counted."""
         name, sku, item_ref, warehouse, bin_location = (
             (v or '').strip() for v in (name, sku, item_ref, warehouse, bin_location))
         if not name:
             raise ValueError('Item Name is required.')
         if not sku:
             raise ValueError('SKU is required.')
-        check_qty('Physical Stock QTY', physical)
         dup = self.find_sku(sku)
         if dup:
             raise ValueError(f'SKU "{dup["sku"]}" already exists ({dup["item_name"]}). SKUs are not case-sensitive.')
-        self.conn.execute('INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, physical_stock, active) '
-                          'VALUES (?,?,?,?,?,?,?)', (name, sku, item_ref, warehouse, bin_location, physical, int(bool(active))))
+        self.conn.execute('INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, active) '
+                          'VALUES (?,?,?,?,?,?)', (name, sku, item_ref, warehouse, bin_location, int(bool(active))))
 
-    def update_item(self, item_id, item_ref, warehouse, bin_location, active, physical=None, counts=None):
-        """Item Name and SKU of a saved item never change. Pass physical (item with 0 stock)
-        or counts=(verifier 1, verifier 2) (item with stock; None = not counted yet)."""
+    def update_item(self, item_id, item_ref, warehouse, bin_location, active):
+        """Item Name and SKU of a saved item never change. physical_stock is never set here either —
+        it is kept in sync with the sum of Verifier counts by the bin_counts triggers."""
         item_ref, warehouse, bin_location = ((v or '').strip() for v in (item_ref, warehouse, bin_location))
-        sets, params = ['item_ref=?', 'warehouse=?', 'bin_location=?', 'active=?'], [item_ref, warehouse, bin_location, int(bool(active))]
-        if physical is not None or counts is None:
-            check_qty('Physical Stock QTY', physical)
-            sets.append('physical_stock=?')
-            params.append(physical)
-        else:
-            for label, v in zip(('Verifier 1 (Count)', 'Verifier 2 (Count)'), counts):
-                if v is not None:
-                    check_qty(label, v)
-            sets += ['verifier1_count=?', 'verifier2_count=?']
-            params += list(counts)
-        self.conn.execute(f'UPDATE items SET {", ".join(sets)} WHERE id=?', (*params, item_id))
+        self.conn.execute('UPDATE items SET item_ref=?, warehouse=?, bin_location=?, active=? WHERE id=?',
+                          (item_ref, warehouse, bin_location, int(bool(active)), item_id))
 
-    def update_verifier_count(self, item_id, field, val):
-        """Update a single verifier count (verifier1_count or verifier2_count). None means not counted yet."""
-        if field not in ('verifier1_count', 'verifier2_count'):
+    def update_bin_location(self, item_id, bin_location):
+        self.conn.execute('UPDATE items SET bin_location = ? WHERE id = ?', ((bin_location or '').strip(), item_id))
+
+    # ---------- bin_counts: one row per bin the item was actually found/counted in ----------
+
+    def list_bin_counts(self, item_id):
+        return self.conn.execute('SELECT * FROM bin_counts WHERE item_id = ? ORDER BY id', (item_id,)).fetchall()
+
+    def add_bin_count(self, item_id, bin_location=''):
+        cur = self.conn.execute(
+            'INSERT INTO bin_counts (item_id, bin_location, counter_count, verifier_count) VALUES (?, ?, NULL, NULL)',
+            (item_id, (bin_location or '').strip()))
+        return cur.lastrowid
+
+    def update_bin_count(self, entry_id, field, val):
+        """Update one field of a bin_counts row. field is bin_location, counter_count or verifier_count."""
+        if field not in ('bin_location', 'counter_count', 'verifier_count'):
             raise ValueError(f'Invalid field: {field}')
-        if val is not None:
-            check_qty('Verifier Count', val)
-        self.conn.execute(f'UPDATE items SET {field} = ? WHERE id = ?', (val, item_id))
+        if field == 'bin_location':
+            val = (val or '').strip()
+        elif val is not None:
+            check_qty(field.replace('_', ' ').title(), val)
+        self.conn.execute(f'UPDATE bin_counts SET {field} = ? WHERE id = ?', (val, entry_id))
+
+    def delete_bin_count(self, entry_id):
+        self.conn.execute('DELETE FROM bin_counts WHERE id = ?', (entry_id,))
 
     def toggle_active(self, item_id):
         self.conn.execute('UPDATE items SET active = 1 - active WHERE id = ?', (item_id,))
@@ -573,9 +630,9 @@ class Store:
             i = cols.get(field)
             return row[i] if i is not None and i < len(row) else None
 
-        # Files without an ItemRef, Warehouse, Bin Location or Verifier column leave the saved values alone.
+        # Files without an ItemRef, Warehouse, Bin Location or Category column leave the saved values alone.
         set_ref = ''.join(f'{c} = excluded.{c}, ' for c in
-                          ('item_ref', 'warehouse', 'bin_location', 'verifier1_count', 'verifier2_count') if c in cols)
+                          ('item_ref', 'warehouse', 'bin_location', 'category') if c in cols)
         added = updated = 0
         skipped = []
         self.conn.execute('BEGIN')
@@ -585,36 +642,26 @@ class Store:
                 if not row or all(cell_text(c) == '' for c in row):
                     continue
                 name, sku = cell_text(get(row, 'item_name')), cell_text(get(row, 'sku'))
-                phys = parse_qty(get(row, 'physical_stock'))
-                v1, v2 = parse_count(get(row, 'verifier1_count')), parse_count(get(row, 'verifier2_count'))
                 active = parse_active(get(row, 'active'))
                 why = None
                 if not name:
                     why = 'Item Name is required'
                 elif not sku:
                     why = 'SKU is required'
-                elif phys is None:
-                    why = f'Physical Stock QTY "{cell_text(get(row, "physical_stock"))}" is not a whole number'
-                elif phys < 0:
-                    why = 'Physical Stock QTY cannot be negative'
-                elif v1 is not None and v1 < 0:
-                    why = f'Verifier 1 Count "{cell_text(get(row, "verifier1_count"))}" is not a whole number, 0 or more'
-                elif v2 is not None and v2 < 0:
-                    why = f'Verifier 2 Count "{cell_text(get(row, "verifier2_count"))}" is not a whole number, 0 or more'
                 elif active is None:
                     why = f'Active "{cell_text(get(row, "active"))}" is not TRUE/FALSE, YES/NO, 1/0 or Active'
                 if why:
                     skipped.append((row_no, sku, why))
                     continue
                 exists = self.find_sku(sku) is not None
+                # physical_stock is never imported — it's always derived from counted bin entries (see SCHEMA triggers).
                 self.conn.execute(f"""
-                    INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, physical_stock,
-                                       verifier1_count, verifier2_count, active)
-                    VALUES (?,?,?,?,?,?,?,?,?)
+                    INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, category, active)
+                    VALUES (?,?,?,?,?,?,?)
                     ON CONFLICT(sku) DO UPDATE SET item_name = excluded.item_name, {set_ref}
-                      physical_stock = excluded.physical_stock, active = excluded.active""",
+                      active = excluded.active""",
                     (name, sku, cell_text(get(row, 'item_ref')), cell_text(get(row, 'warehouse')),
-                     cell_text(get(row, 'bin_location')), phys, v1, v2, active))
+                     cell_text(get(row, 'bin_location')), cell_text(get(row, 'category')), active))
                 if exists:
                     updated += 1
                 else:
@@ -627,7 +674,7 @@ class Store:
 
     def export_rows(self):
         return self.conn.execute('SELECT item_name, sku, item_ref, warehouse, bin_location, physical_stock, '
-                                 'verifier1_count, verifier2_count, active, status FROM v_item_check '
+                                 'active, status FROM v_item_check '
                                  'ORDER BY item_name COLLATE NOCASE, sku').fetchall()
 
     def backup_to(self, path):
@@ -682,7 +729,7 @@ def style_header(ws):
     for c in ws[1]:
         c.font = Font(bold=True, color='FFFFFF')
         c.fill = fill
-    for col, w in zip('ABCDEFGHIJ', (34, 16, 16, 16, 14, 18, 16, 16, 9, 14)):
+    for col, w in zip('ABCDEFGH', (34, 16, 16, 16, 14, 18, 9, 14)):
         ws.column_dimensions[col].width = w
     ws.freeze_panes = 'A2'
 
@@ -693,8 +740,7 @@ EXPORT_HEADERS = HEADERS + ['Count Result']
 
 def export_values(r, active):
     return [r['item_name'], r['sku'], r['item_ref'], r['warehouse'], r['bin_location'], r['physical_stock'],
-            '' if r['verifier1_count'] is None else r['verifier1_count'],
-            '' if r['verifier2_count'] is None else r['verifier2_count'], active, r['status']]
+            active, r['status']]
 
 
 def write_xlsx(path, rows):
@@ -719,7 +765,7 @@ def write_template(path):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = 'Items'
-    ws.append(HEADERS)
+    ws.append(IMPORT_HEADERS)
     style_header(ws)
     help_ws = wb.create_sheet('Instructions')
     for line in [
@@ -728,16 +774,15 @@ def write_template(path):
         ['SKU must be unique. It is not case-sensitive (HC-001 = hc-001). An existing SKU is updated on import.'],
         ['ItemRef is optional. If the file has no ItemRef column, existing ItemRefs are kept.'],
         ['Warehouse and Bin Location are optional. If the file has no such column, the saved values are kept.'],
-        ['Physical Stock QTY: whole number, 0 or more. Blank = 0. Commas are fine (1,200).'],
-        ['Verifier 1 Count and Verifier 2 Count: optional whole numbers. Blank = not counted yet. '
-         'No such column = saved counts are kept.'],
+        ['Opening Stock Qty is never imported — it is always derived from counted bin entries.'],
         ['Active: TRUE/FALSE, YES/NO, 1/0, or Active/Inactive. Blank = TRUE.'],
+        ['Counter/Verifier bin counts are not imported here — add them per bin in the counting card.'],
         [],
         ['Example'],
-        HEADERS,
-        ['Nordic Dining Chair', 'HC-CHR-001', 'REF-1001', 'WH1 BANAWE', 'A-01', 120, 120, 120, 'TRUE'],
-        ['Oak Coffee Table', 'HC-TBL-014', 'REF-1002', 'WH1 BANAWE', 'A-02', 15, '', '', 'TRUE'],
-        ['Rattan Floor Lamp', 'HC-LMP-077', '', '', '', 0, '', '', 'FALSE'],
+        IMPORT_HEADERS,
+        ['Nordic Dining Chair', 'HC-CHR-001', 'REF-1001', 'WH1 BANAWE', 'A-01', 'TRUE'],
+        ['Oak Coffee Table', 'HC-TBL-014', 'REF-1002', 'WH1 BANAWE', 'A-02', 'TRUE'],
+        ['Rattan Floor Lamp', 'HC-LMP-077', '', '', '', 'FALSE'],
     ]:
         help_ws.append(line)
     help_ws['A1'].font = Font(bold=True, size=12)
@@ -749,7 +794,7 @@ def write_template(path):
 
 TEAL, TEAL_DARK, BG, CARD, MUTED, RED = '#0f766e', '#115e59', '#f1f5f9', '#ffffff', '#64748b', '#dc2626'
 AMBER = '#b45309'
-STATUS_COLORS = {'MISMATCH': RED, 'TO COUNT': AMBER, 'MATCH': '#047857', 'NO STOCK': MUTED}
+STATUS_COLORS = {'MISMATCH': RED, 'TO COUNT': AMBER, 'MATCH': '#047857'}
 FONT = ('Segoe UI', 10)
 
 
@@ -805,9 +850,9 @@ class ItemCardFrame(tk.Frame):
         self.show_close = show_close
         self.on_deleted = on_deleted
         self.item_id = None
-        self.unlocked = {'verifier1_count': False, 'verifier2_count': False}
-        self.stat_boxes = {}
-        self.v_entries = {}
+        self.current_category = ''
+        self.entry_unlocked = set()  # (entry_id, field) being force-edited after "Edit"
+        self.entry_entries = {}  # (entry_id, field) -> Entry widget, for save/focus
         self.columnconfigure(0, weight=1)
 
         self.l_name = tk.Label(self, bg=CARD, fg='#0f172a', font=('Segoe UI Semibold', 13), anchor='w', justify='left')
@@ -824,28 +869,28 @@ class ItemCardFrame(tk.Frame):
         self.l_sku = field('SKU', 2, ('Consolas', 11))
         self.l_ref = field('ItemRef', 4, FONT)
         self.l_wh = field('Warehouse', 6, FONT)
-        self.l_bin = field('Bin Location', 8, FONT)
 
-        stats = tk.Frame(self, bg=CARD)
-        stats.grid(row=10, column=0, sticky='we', pady=(12, 0))
-        for i, (key, title) in enumerate((('verifier1_count', 'Verifier 1'),
-                                          ('verifier2_count', 'Verifier 2'))):
-            stats.columnconfigure(i, weight=1, uniform='s')
-            box = tk.Frame(stats, bg=BG, padx=10, pady=8)
-            box.grid(row=0, column=i, sticky='nsew', padx=(0 if i == 0 else 8, 0))
-            tk.Label(box, text=title, bg=BG, fg=MUTED, font=('Segoe UI', 9)).pack(anchor='w')
-            content = tk.Frame(box, bg=BG)
-            content.pack(fill='x', expand=True, pady=(4, 0))
-            self.stat_boxes[key] = content
+        tk.Label(self, text='BIN LOCATION', bg=CARD, fg=MUTED, font=('Segoe UI Semibold', 8)).grid(
+            row=8, column=0, sticky='w', pady=(8, 0))
+        self.v_bin = tk.StringVar()
+        self.cb_bin = ttk.Combobox(self, textvariable=self.v_bin, font=FONT)
+        self.cb_bin.grid(row=9, column=0, sticky='we')
+        self.cb_bin.bind('<Return>', lambda e: self.save_bin())
+        self.cb_bin.bind('<FocusOut>', lambda e: self.save_bin())
+
+        self.l_phys = field('Opening Stock Qty', 10, FONT)
+
+        self.entries_container = tk.Frame(self, bg=CARD)
+        self.entries_container.grid(row=12, column=0, sticky='we', pady=(12, 0))
 
         res = tk.Frame(self, bg=BG, padx=10, pady=6)
-        res.grid(row=11, column=0, sticky='we', pady=(8, 0))
+        res.grid(row=13, column=0, sticky='we', pady=(8, 0))
         tk.Label(res, text='Count result', bg=BG, font=('Segoe UI Semibold', 10)).pack(side='left')
         self.l_status = tk.Label(res, bg=BG, font=('Segoe UI Semibold', 10))
         self.l_status.pack(side='right')
 
         act = tk.Frame(self, bg=BG, padx=10, pady=6)
-        act.grid(row=12, column=0, sticky='we', pady=(8, 0))
+        act.grid(row=14, column=0, sticky='we', pady=(8, 0))
         tk.Label(act, text='Active', bg=BG, font=('Segoe UI Semibold', 10)).pack(side='left')
         self.b_toggle = ttk.Button(act, command=self.toggle)
         self.b_toggle.pack(side='right')
@@ -853,7 +898,7 @@ class ItemCardFrame(tk.Frame):
         self.l_active.pack(side='right', padx=(0, 8))
 
         btns = tk.Frame(self, bg=CARD)
-        btns.grid(row=13, column=0, sticky='we', pady=(14, 0))
+        btns.grid(row=15, column=0, sticky='we', pady=(14, 0))
         ttk.Button(btns, text='Delete', command=self.delete).pack(side='left')
         if self.show_close:
             self.b_close = ttk.Button(btns, text='Close', command=self.close)
@@ -865,65 +910,84 @@ class ItemCardFrame(tk.Frame):
 
     def rewrap(self, e=None):
         width = max(self.winfo_width() - 40, 200)
-        for lbl in (self.l_name, self.l_sku, self.l_ref, self.l_wh, self.l_bin):
+        for lbl in (self.l_name, self.l_sku, self.l_ref, self.l_wh):
             lbl.configure(wraplength=width)
 
     def load_item(self, item_id):
         self.item_id = item_id
-        self.unlocked['verifier1_count'] = False
-        self.unlocked['verifier2_count'] = False
-        ok = self.fill()
-        if ok:
-            def set_initial_focus():
-                if 'verifier1_count' in self.v_entries:
-                    self.v_entries['verifier1_count'].focus_set()
-                    self.v_entries['verifier1_count'].selection_range(0, 'end')
-                elif 'verifier2_count' in self.v_entries:
-                    self.v_entries['verifier2_count'].focus_set()
-                    self.v_entries['verifier2_count'].selection_range(0, 'end')
-            self.after(50, set_initial_focus)
-        return ok
+        self.entry_unlocked.clear()
+        return self.fill()
 
-    def render_verifiers(self, r):
-        for key in ('verifier1_count', 'verifier2_count'):
-            box = self.stat_boxes[key]
-            for child in box.winfo_children():
-                child.destroy()
-            val = r[key]
-            in_edit = (val is None or self.unlocked[key])
-            if in_edit:
-                entry = ttk.Entry(box, font=('Segoe UI', 10), width=8)
-                if val is not None:
-                    entry.insert(0, str(val))
-                entry.pack(side='left', fill='x', expand=True)
-                self.v_entries[key] = entry
-                entry.bind('<Return>', lambda e, k=key: self.on_entry_enter(k))
-                entry.bind('<KP_Enter>', lambda e, k=key: self.on_entry_enter(k))
+    # ---------- Bin Counts: one row per bin the item was actually found/counted in ----------
 
-                btn_save = ttk.Button(box, text='Save', width=5,
-                                      command=lambda k=key: self.save_field(k))
-                btn_save.pack(side='right', padx=(4, 0))
-            else:
-                self.v_entries.pop(key, None)
-                off = (val != r['physical_stock'])
-                lbl = tk.Label(box, text=f'{val:,}', bg=BG,
-                               font=('Segoe UI Semibold', 16), fg=RED if off else '#0f172a')
-                lbl.pack(side='left')
-                btn_edit = ttk.Button(box, text='Edit', width=5,
-                                      command=lambda k=key: self.unlock_field(k))
-                btn_edit.pack(side='right')
+    def render_bin_entries(self):
+        for child in self.entries_container.winfo_children():
+            child.destroy()
+        self.entry_entries = {}
+        header = tk.Frame(self.entries_container, bg=CARD)
+        header.pack(fill='x')
+        tk.Label(header, text='BIN COUNTS', bg=CARD, fg=MUTED, font=('Segoe UI Semibold', 8)).pack(side='left')
+        ttk.Button(header, text='+ Add bin entry', command=self.add_bin_entry).pack(side='right')
+        entries = self.app.store.list_bin_counts(self.item_id)
+        if not entries:
+            tk.Label(self.entries_container, text='No bins counted yet.', bg=CARD, fg=MUTED, font=FONT, anchor='w').pack(
+                fill='x', pady=(4, 0))
+        for entry in entries:
+            self._render_bin_entry_row(entry)
 
-    def unlock_field(self, key):
-        self.unlocked[key] = True
-        r = self.app.store.get_check(self.item_id)
-        if r:
-            self.render_verifiers(r)
-            if key in self.v_entries:
-                self.v_entries[key].focus_set()
-                self.v_entries[key].selection_range(0, 'end')
+    def _render_bin_entry_row(self, entry):
+        entry_id = entry['id']
+        row = tk.Frame(self.entries_container, bg=BG, padx=10, pady=8)
+        row.pack(fill='x', pady=(6, 0))
 
-    def save_field(self, key):
-        entry = self.v_entries.get(key)
+        top = tk.Frame(row, bg=BG)
+        top.pack(fill='x')
+        bin_var = tk.StringVar(value=entry['bin_location'] or '')
+        cb = ttk.Combobox(top, textvariable=bin_var, values=bins_for_category(self.current_category), font=FONT)
+        cb.pack(side='left', fill='x', expand=True)
+        cb.bind('<Return>', lambda e, eid=entry_id, v=bin_var: self.save_bin_entry_location(eid, v))
+        cb.bind('<FocusOut>', lambda e, eid=entry_id, v=bin_var: self.save_bin_entry_location(eid, v))
+        ttk.Button(top, text='✕', width=3, command=lambda eid=entry_id: self.delete_bin_entry(eid)).pack(
+            side='right', padx=(6, 0))
+
+        cols = tk.Frame(row, bg=BG)
+        cols.pack(fill='x', pady=(8, 0))
+        cols.columnconfigure(0, weight=1, uniform='c')
+        cols.columnconfigure(1, weight=1, uniform='c')
+        for i, (bc_field, title) in enumerate((('counter_count', 'Counter'), ('verifier_count', 'Verifier'))):
+            box = tk.Frame(cols, bg=CARD, padx=8, pady=6)
+            box.grid(row=0, column=i, sticky='nsew', padx=(0 if i == 0 else 8, 0))
+            tk.Label(box, text=title, bg=CARD, fg=MUTED, font=('Segoe UI', 9)).pack(anchor='w')
+            content = tk.Frame(box, bg=CARD)
+            content.pack(fill='x', expand=True, pady=(4, 0))
+            self._render_bin_count_field(content, entry, bc_field)
+
+    def _render_bin_count_field(self, box, entry, bc_field):
+        key = (entry['id'], bc_field)
+        val = entry[bc_field]
+        in_edit = (val is None or key in self.entry_unlocked)
+        if in_edit:
+            e = ttk.Entry(box, font=('Segoe UI', 10), width=8)
+            if val is not None:
+                e.insert(0, str(val))
+            e.pack(side='left', fill='x', expand=True)
+            self.entry_entries[key] = e
+            e.bind('<Return>', lambda ev, k=key: self.on_bin_entry_enter(k))
+            e.bind('<KP_Enter>', lambda ev, k=key: self.on_bin_entry_enter(k))
+            ttk.Button(box, text='Save', width=5, command=lambda k=key: self.save_bin_count_field(k)).pack(
+                side='right', padx=(4, 0))
+        else:
+            # Verifier's count is the final/authoritative quantity for this bin; a disagreeing Counter is flagged.
+            off = entry['counter_count'] is not None and entry['verifier_count'] is not None \
+                and entry['counter_count'] != entry['verifier_count']
+            flagged = bc_field == 'counter_count' and off
+            tk.Label(box, text=f'{val:,}', bg=CARD, font=('Segoe UI Semibold', 13),
+                     fg=RED if flagged else '#0f172a').pack(side='left')
+            ttk.Button(box, text='Edit', width=5, command=lambda k=key: self.unlock_bin_count_field(k)).pack(side='right')
+
+    def save_bin_count_field(self, key):
+        entry_id, bc_field = key
+        entry = self.entry_entries.get(key)
         if not entry:
             return True
         raw = entry.get().strip()
@@ -936,26 +1000,63 @@ class ItemCardFrame(tk.Frame):
                 if val < 0:
                     raise ValueError()
             except ValueError:
-                messagebox.showerror('Invalid Count', 'Verifier count must be a whole number, 0 or more.', parent=self)
+                messagebox.showerror('Invalid Count', 'Count must be a whole number, 0 or more.', parent=self)
                 entry.focus_set()
                 entry.selection_range(0, 'end')
                 return False
         try:
-            self.app.store.update_verifier_count(self.item_id, key, val)
+            self.app.store.update_bin_count(entry_id, bc_field, val)
         except Exception as ex:
             messagebox.showerror('Save Error', str(ex), parent=self)
             return False
-        self.unlocked[key] = False
+        self.entry_unlocked.discard(key)
         self.app.saved()
         self.fill()
         return True
 
-    def on_entry_enter(self, key):
-        if self.save_field(key):
-            other_key = 'verifier2_count' if key == 'verifier1_count' else 'verifier1_count'
-            if other_key in self.v_entries:
-                self.v_entries[other_key].focus_set()
-                self.v_entries[other_key].selection_range(0, 'end')
+    def on_bin_entry_enter(self, key):
+        if self.save_bin_count_field(key):
+            entry_id, bc_field = key
+            other_key = (entry_id, 'verifier_count' if bc_field == 'counter_count' else 'counter_count')
+            if other_key in self.entry_entries:
+                self.entry_entries[other_key].focus_set()
+                self.entry_entries[other_key].selection_range(0, 'end')
+
+    def unlock_bin_count_field(self, key):
+        self.entry_unlocked.add(key)
+        self.render_bin_entries()
+        if key in self.entry_entries:
+            self.entry_entries[key].focus_set()
+            self.entry_entries[key].selection_range(0, 'end')
+
+    def save_bin_entry_location(self, entry_id, var):
+        entry = next((e for e in self.app.store.list_bin_counts(self.item_id) if e['id'] == entry_id), None)
+        if entry and var.get().strip() == (entry['bin_location'] or ''):
+            return
+        self.app.store.update_bin_count(entry_id, 'bin_location', var.get())
+        self.app.saved()
+        self.fill()
+
+    def add_bin_entry(self):
+        if not self.item_id:
+            return
+        home_bin = self.v_bin.get().strip()  # pre-fill from the item's home bin — the common case is one bin
+        self.app.store.add_bin_count(self.item_id, home_bin)
+        self.app.saved()
+        self.fill()
+        entries = self.app.store.list_bin_counts(self.item_id)
+        if entries:
+            key = (entries[-1]['id'], 'counter_count')
+            if key in self.entry_entries:
+                self.entry_entries[key].focus_set()
+                self.entry_entries[key].selection_range(0, 'end')
+
+    def delete_bin_entry(self, entry_id):
+        if messagebox.askyesno('Delete this bin entry?', 'This count entry will be permanently removed.',
+                                icon='warning', parent=self):
+            self.app.store.delete_bin_count(entry_id)
+            self.app.saved()
+            self.fill()
 
     def fill(self):
         if not self.item_id:
@@ -967,12 +1068,26 @@ class ItemCardFrame(tk.Frame):
         self.l_sku.config(text=r['sku'])
         self.l_ref.config(text=r['item_ref'] or '—')
         self.l_wh.config(text=r['warehouse'] or '—')
-        self.l_bin.config(text=r['bin_location'] or '—')
-        self.render_verifiers(r)
+        self.current_category = r['category']
+        self.cb_bin['values'] = bins_for_category(r['category'])
+        if self.v_bin.get() != (r['bin_location'] or ''):
+            self.v_bin.set(r['bin_location'] or '')
+        self.l_phys.config(text=f"{r['physical_stock']:,}")
+        self.render_bin_entries()
         self.l_status.config(text=r['status'], fg=STATUS_COLORS[r['status']])
         self.l_active.config(text='Yes' if r['active'] else 'No', fg=TEAL if r['active'] else MUTED)
         self.b_toggle.config(text='Mark inactive' if r['active'] else 'Mark active')
         return True
+
+    def save_bin(self):
+        if not self.item_id:
+            return
+        r = self.app.store.get_check(self.item_id)
+        if r and self.v_bin.get().strip() == (r['bin_location'] or ''):
+            return
+        self.app.store.update_bin_location(self.item_id, self.v_bin.get())
+        self.app.saved()
+        self.fill()
 
     def toggle(self):
         if not self.item_id:
@@ -1029,13 +1144,11 @@ class ItemCard(tk.Toplevel):
 
 class ItemDialog(tk.Toplevel):
     """Add a new item, or edit a saved one. A saved item's Item Name and SKU are read-only.
-    With 0 Physical Stock the count goes straight into Physical Stock; with stock,
-    Physical Stock is locked and the two verifiers enter their counts."""
+    Counting (Counter/Verifier per bin) happens only on the item's counting card, never here."""
 
     def __init__(self, app, item=None, reopen_card=False):
         super().__init__(app)
         self.app, self.item, self.reopen_card = app, item, reopen_card
-        self.locked = bool(item) and item['physical_stock'] > 0
         self.title('Edit Item' if item else 'Add Item')
         self.configure(bg=CARD, padx=18, pady=14)
         self.resizable(False, False)
@@ -1047,11 +1160,8 @@ class ItemDialog(tk.Toplevel):
         self.v_name = tk.StringVar(value=val('item_name'))
         self.v_sku = tk.StringVar(value=val('sku'))
         self.v_ref = tk.StringVar(value=val('item_ref'))
-        self.v_wh = tk.StringVar(value=val('warehouse'))
+        self.v_wh = tk.StringVar(value=val('warehouse', 'HC WH3 BAESA'))  # the only warehouse this app tracks today
         self.v_bin = tk.StringVar(value=val('bin_location'))
-        self.v_phys = tk.StringVar(value=val('physical_stock', '0'))
-        self.v_c1 = tk.StringVar(value=val('verifier1_count'))
-        self.v_c2 = tk.StringVar(value=val('verifier2_count'))
         self.v_active = tk.BooleanVar(value=bool(item['active']) if item else True)
 
         def label(text, r, c=0):
@@ -1074,31 +1184,15 @@ class ItemDialog(tk.Toplevel):
         label('Bin Location', 8)
         ttk.Combobox(self, textvariable=self.v_bin, values=app.store.suggestions('bin_location'), width=42, font=FONT).grid(
             row=9, column=0, columnspan=2, sticky='we')
-        label('Physical Stock QTY', 10)
-        e_phys = ttk.Spinbox(self, from_=0, to=10**9, textvariable=self.v_phys, width=18, font=FONT)
-        e_phys.grid(row=11, column=0, sticky='w', padx=(0, 8))
-        first = e_phys if item else e_name
-        if self.locked:
-            e_phys.state(['disabled'])  # 'readonly' would still let the arrows change it
-            label('Verifier 1 (Count)', 12, 0)
-            label('Verifier 2 (Count)', 12, 1)
-            e_c1 = ttk.Entry(self, textvariable=self.v_c1, width=20, font=FONT)
-            e_c1.grid(row=13, column=0, sticky='w', padx=(0, 8))
-            ttk.Entry(self, textvariable=self.v_c2, width=20, font=FONT).grid(row=13, column=1, sticky='w')
-            first = e_c1
-        ttk.Checkbutton(self, text='Active', variable=self.v_active).grid(row=14, column=0, sticky='w', pady=(10, 0))
+        first = e_name
+        ttk.Checkbutton(self, text='Active', variable=self.v_active).grid(row=10, column=0, sticky='w', pady=(10, 0))
 
-        self.preview = tk.Label(self, bg=CARD, fg=MUTED, font=FONT, anchor='w')
-        self.preview.grid(row=15, column=0, columnspan=2, sticky='we', pady=(8, 0))
         self.error = tk.Label(self, bg='#fef2f2', fg='#b91c1c', font=FONT, anchor='w', justify='left', wraplength=380)
         btns = tk.Frame(self, bg=CARD)
-        btns.grid(row=17, column=0, columnspan=2, sticky='e', pady=(14, 0))
+        btns.grid(row=12, column=0, columnspan=2, sticky='e', pady=(14, 0))
         ttk.Button(btns, text='Cancel', command=self.destroy).pack(side='right')
         ttk.Button(btns, text='Save', style='Accent.TButton', command=self.save).pack(side='right', padx=(0, 6))
 
-        for v in (self.v_phys, self.v_c1, self.v_c2):
-            v.trace_add('write', lambda *_: self.update_preview())
-        self.update_preview()
         self.bind('<Return>', lambda e: self.save())
         self.bind('<Escape>', lambda e: self.destroy())
 
@@ -1108,39 +1202,19 @@ class ItemDialog(tk.Toplevel):
         self.geometry(f'+{max(x, 0)}+{max(y, 0)}')
         self.grab_set()
         first.focus_set()
-        if first is e_phys:
-            e_phys.selection_range(0, 'end')
-
-    def counts(self):
-        return tuple(parse_count(v.get()) if self.locked else None for v in (self.v_c1, self.v_c2))
-
-    def update_preview(self):
-        p, (c1, c2) = parse_qty(self.v_phys.get()), self.counts()
-        if p is None or p < 0 or -1 in (c1, c2):
-            self.preview.config(text='')
-        else:
-            s = count_status(p, c1, c2)
-            self.preview.config(text=f'Count result: {s}', fg=STATUS_COLORS[s])
 
     def save(self):
         s = self.app.store
         try:
             if not self.item:
+                # physical_stock defaults to 0 — Opening Stock Qty is never typed in; it fills in as bins get counted.
                 s.add_item(self.v_name.get(), self.v_sku.get(), self.v_ref.get(), self.v_wh.get(), self.v_bin.get(),
-                           parse_qty(self.v_phys.get()), self.v_active.get())
-            elif self.locked:
-                c = self.counts()
-                for label, v in zip(('Verifier 1 (Count)', 'Verifier 2 (Count)'), c):
-                    if v == -1:
-                        raise ValueError(f'{label} must be a whole number.')
-                s.update_item(self.item['id'], self.v_ref.get(), self.v_wh.get(), self.v_bin.get(), self.v_active.get(),
-                              counts=c)
+                           self.v_active.get())
             else:
-                s.update_item(self.item['id'], self.v_ref.get(), self.v_wh.get(), self.v_bin.get(), self.v_active.get(),
-                              physical=parse_qty(self.v_phys.get()))
+                s.update_item(self.item['id'], self.v_ref.get(), self.v_wh.get(), self.v_bin.get(), self.v_active.get())
         except ValueError as ex:
             self.error.config(text=str(ex), padx=8, pady=6)
-            self.error.grid(row=16, column=0, columnspan=2, sticky='we', pady=(8, 0))
+            self.error.grid(row=11, column=0, columnspan=2, sticky='we', pady=(8, 0))
             return
         sku = self.v_sku.get().strip()
         self.destroy()
@@ -1634,7 +1708,7 @@ class App(tk.Tk):
         cards.pack(fill='x')
         self.s_total = self.stat_card(cards, 'Total Items', on_click=lambda: self.quick_filter('all', 'all'))
         self.s_active = self.stat_card(cards, 'Active', on_click=lambda: self.quick_filter('1', 'all'))
-        self.s_phys = self.stat_card(cards, 'Physical QTY')
+        self.s_phys = self.stat_card(cards, 'Opening Stock Qty')
         self.s_tocount = self.stat_card(cards, 'To count', AMBER, on_click=lambda: self.quick_filter('all', 'TO COUNT'))
         self.s_mismatch = self.stat_card(cards, 'Mismatch', RED, on_click=lambda: self.quick_filter('all', 'MISMATCH'))
         card_frames = [v.master for v in (self.s_total, self.s_active, self.s_phys, self.s_tocount, self.s_mismatch)]
@@ -1728,7 +1802,7 @@ class App(tk.Tk):
         self.b_sql_csv.pack(side='left', padx=(6, 0))
         self.l_sql = tk.Label(row, bg=BG, fg=MUTED)
         self.l_sql.pack(side='right')
-        tk.Label(t, text='Table: items   ·   View: v_item_check (adds status: MATCH, MISMATCH, TO COUNT or NO STOCK)   ·   Changes made here are saved to the database.',
+        tk.Label(t, text='Table: items   ·   View: v_item_check (adds status: MATCH, MISMATCH or TO COUNT)   ·   Changes made here are saved to the database.',
                  bg=BG, fg=MUTED, font=('Segoe UI', 9)).pack(anchor='w', pady=(4, 6))
         self.sql_err = tk.Label(t, bg='#fef2f2', fg='#b91c1c', font=('Consolas', 10), anchor='w', justify='left', padx=8, pady=6)
         res = tk.Frame(t, bg=BG)

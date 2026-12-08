@@ -1,0 +1,30 @@
+Item Name,SKU,Opening Stock,Opening Stock Value,TrackSerialNumber,Track Batches,Enable Bin Tracking,Location Name,Batch Reference#,Manufacturer Batch#,Manufactured Date,Expiry Date,Quantity In,Bin Name,Bin Quantity,Serial Numbers
+Normal Item,NI1,10,EUR 1.00,FALSE,FALSE,FALSE,Head Office,,,,,,,,
+Serial Item,SI1,4,EUR 1.00,TRUE,FALSE,FALSE,Secondary Office,,,,,,,,"S1,S2,S3,S4"
+Batch Item,BI1,60,EUR 1.00,FALSE,TRUE,FALSE,Head WH,BA1,M_BA1,2025-01-01,2025-12-31,10,,,
+Batch Item,BI1,60,EUR 1.00,FALSE,TRUE,FALSE,Head WH,BA2,M_BA2,2025-01-01,2025-12-31,10,,,
+Batch Item,BI1,60,EUR 1.00,FALSE,TRUE,FALSE,Head WH,BA3,M_BA3,2025-01-01,2025-12-31,10,,,
+Batch Item,BI1,60,EUR 1.00,FALSE,TRUE,FALSE,Head WH,BA4,M_BA4,2025-01-01,2025-12-31,10,,,
+Batch Item,BI1,60,EUR 1.00,FALSE,TRUE,FALSE,Head WH,BA5,M_BA5,2025-01-01,2025-12-31,10,,,
+Batch Item,BI1,60,EUR 1.00,FALSE,TRUE,FALSE,Head WH,BA6,M_BA6,2025-01-01,2025-12-31,10,,,
+Bin Normal Item,BNI1,30,EUR 1.00,FALSE,FALSE,TRUE,Bin Enabled Location,,,,,,Package Area,10,
+Bin Normal Item,BNI1,30,EUR 1.00,FALSE,FALSE,TRUE,Bin Enabled Location,,,,,,Receiving Area,10,
+Bin Normal Item,BNI1,30,EUR 1.00,FALSE,FALSE,TRUE,Bin Enabled Location,,,,,,Default Area,10,
+Bin Serial Item,BSI1,10,EUR 1.00,TRUE,FALSE,TRUE,Head Office,,,,,,,,"S1,S2,S3,S4,S5,S6,S7,S8,S9,S10"
+Bin Serial Item,BSI1,10,EUR 1.00,TRUE,FALSE,TRUE,Head WH,,,,,,,,"S11,S12,S13,S14,S15,S16,S17,S18,S19,S20"
+Bin Serial Item,BSI1,10,EUR 1.00,TRUE,FALSE,TRUE,Secondary Office,,,,,,,,"S21,S22,S23,S24,S25,S26,S27,S28,S29,S30"
+Bin Serial Item,BSI1,10,EUR 1.00,TRUE,FALSE,TRUE,Secondary WH,,,,,,,,"S31,S32,S33,S34,S35,S36,S37,S38,S39,S40"
+Bin Serial Item,BSI1,15,EUR 1.00,TRUE,FALSE,TRUE,Bin Enabled Location,,,,,,Package Area,5,"S41,S42,S43,S44,S45"
+Bin Serial Item,BSI1,15,EUR 1.00,TRUE,FALSE,TRUE,Bin Enabled Location,,,,,,Receiving Area,5,"S46,S47,S48,S49,S50"
+Bin Serial Item,BSI1,15,EUR 1.00,TRUE,FALSE,TRUE,Bin Enabled Location,,,,,,Default Area,5,"S51,S52,S53,S54,S55"
+Bin Batch Item,BBI1,10,EUR 1.00,FALSE,TRUE,TRUE,Head Office,BA1,M_BA1,2025-01-01,2025-12-31,10,,,
+Bin Batch Item,BBI1,10,EUR 1.00,FALSE,TRUE,TRUE,Secondary Office,BA2,M_BA2,2025-01-01,2025-12-31,10,,,
+Bin Batch Item,BBI1,27,EUR 1.00,FALSE,TRUE,TRUE,Bin Enabled Location,BA3,M_BA3,2025-01-01,2025-12-31,9,Package Area,3,
+Bin Batch Item,BBI1,27,EUR 1.00,FALSE,TRUE,TRUE,Bin Enabled Location,BA3,M_BA3,2025-01-01,2025-12-31,9,Receiving Area,3,
+Bin Batch Item,BBI1,27,EUR 1.00,FALSE,TRUE,TRUE,Bin Enabled Location,BA3,M_BA3,2025-01-01,2025-12-31,9,Default Area,3,
+Bin Batch Item,BBI1,27,EUR 1.00,FALSE,TRUE,TRUE,Bin Enabled Location,BA4,M_BA4,2025-01-01,2025-12-31,9,Package Area,3,
+Bin Batch Item,BBI1,27,EUR 1.00,FALSE,TRUE,TRUE,Bin Enabled Location,BA4,M_BA4,2025-01-01,2025-12-31,9,Receiving Area,3,
+Bin Batch Item,BBI1,27,EUR 1.00,FALSE,TRUE,TRUE,Bin Enabled Location,BA4,M_BA4,2025-01-01,2025-12-31,9,Default Area,3,
+Bin Batch Item,BBI1,27,EUR 1.00,FALSE,TRUE,TRUE,Bin Enabled Location,BA5,M_BA5,2025-01-01,2025-12-31,9,Package Area,3,
+Bin Batch Item,BBI1,27,EUR 1.00,FALSE,TRUE,TRUE,Bin Enabled Location,BA5,M_BA5,2025-01-01,2025-12-31,9,Receiving Area,3,
+Bin Batch Item,BBI1,27,EUR 1.00,FALSE,TRUE,TRUE,Bin Enabled Location,BA5,M_BA5,2025-01-01,2025-12-31,9,Default Area,3,

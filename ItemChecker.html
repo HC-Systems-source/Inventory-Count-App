@@ -7,7 +7,6 @@
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <style>
   body {
     font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, Arial, sans-serif;
@@ -43,6 +42,7 @@
         <p class="text-[11px] sm:text-xs text-teal-100">Stock count · SQLite</p>
       </div>
       <span id="syncPill" class="hidden rounded-full px-2.5 py-0.5 text-xs font-medium"></span>
+      <span id="roleWarehousePill" class="hidden rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-medium"></span>
     </div>
 
     <div class="flex items-center gap-1.5 sm:gap-2">
@@ -52,7 +52,8 @@
         <div id="exportMenu" class="absolute right-0 z-40 mt-1 hidden w-52 overflow-hidden rounded-lg bg-white text-sm text-slate-700 shadow-lg ring-1 ring-slate-200">
           <button data-export="xlsx" class="block w-full px-4 py-2 text-left hover:bg-slate-100">Excel (.xlsx)</button>
           <button data-export="csv" class="block w-full px-4 py-2 text-left hover:bg-slate-100">CSV (.csv)</button>
-          <button data-export="db" class="block w-full border-t border-slate-100 px-4 py-2 text-left hover:bg-slate-100">SQLite backup (.db)</button>
+          <button data-export="db" class="block w-full px-4 py-2 text-left hover:bg-slate-100">SQLite backup (.db)</button>
+          <button data-export="zoho" class="block w-full border-t border-slate-100 px-4 py-2 text-left hover:bg-slate-100">Zoho Opening Balance (.csv)</button>
         </div>
       </div>
       <button id="btnAdd" class="hidden rounded-lg bg-white px-3 py-1.5 text-sm font-semibold text-teal-800 hover:bg-teal-50 sm:block">+ Add Item</button>
@@ -136,21 +137,25 @@
             <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Warehouse</div>
             <div id="scWh" class="mt-0.5 break-all text-slate-800"></div>
           </div>
+          <!-- The item's home/default bin isn't shown here — each Bin Counts entry below has its own
+               Bin Location, which is what counting actually uses. -->
           <div>
-            <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Bin Location</div>
-            <div id="scBin" class="mt-0.5 break-all text-slate-800"></div>
+            <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Opening Stock Qty</div>
+            <div id="scPhys" class="num mt-0.5 text-slate-800"></div>
           </div>
 
-          <!-- Verifier 1 & Verifier 2 Tiles -->
-          <div class="grid grid-cols-2 gap-2 pt-1">
-            <div class="rounded-xl bg-slate-50 p-2.5 sm:p-3 ring-1 ring-slate-200/60">
-              <div class="text-xs font-medium text-slate-500">Verifier 1</div>
-              <div id="scV1Content" class="mt-1.5 min-h-[38px] flex items-center"></div>
+          <!-- Bin Counts: one box per bin the item was actually found/counted in, same on web and phone.
+               Each entry's data auto-saves as you type (visible to other devices right away); Submit
+               only becomes active once both Counter and Verifier are filled, and starts a fresh blank
+               entry right after — so the same item can be counted again at a different bin. -->
+          <div id="scBinCountsWeb">
+            <div class="flex items-center justify-between">
+              <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Bin Counts</div>
+              <button id="scBtnAddBin" type="button" class="rounded-md px-2 py-0.5 text-xs font-semibold text-teal-700 hover:bg-teal-50 active:bg-teal-100">
+                + Add new entry
+              </button>
             </div>
-            <div class="rounded-xl bg-slate-50 p-2.5 sm:p-3 ring-1 ring-slate-200/60">
-              <div class="text-xs font-medium text-slate-500">Verifier 2</div>
-              <div id="scV2Content" class="mt-1.5 min-h-[38px] flex items-center"></div>
-            </div>
+            <div id="scBinEntries" class="mt-1.5 space-y-2"></div>
           </div>
 
           <!-- Count result -->
@@ -159,8 +164,8 @@
             <span id="scStatus"></span>
           </div>
 
-          <!-- Active -->
-          <div class="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2.5 ring-1 ring-slate-200/60">
+          <!-- Active (web app only — not a counting action) -->
+          <div id="scActiveBox" class="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2.5 ring-1 ring-slate-200/60">
             <span class="text-sm font-semibold text-slate-700">Active</span>
             <div class="flex items-center gap-2">
               <span id="scActiveText" class="text-xs font-medium text-slate-600"></span>
@@ -171,8 +176,8 @@
           </div>
         </div>
 
-        <!-- Card Footer: Delete button only, NO Close button! -->
-        <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
+        <!-- Card Footer: Delete button (web app only — removed on phone to avoid accidental taps), NO Close button! -->
+        <div id="scFooter" class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
           <button id="scBtnDelete" type="button" class="rounded-lg bg-red-50 text-red-600 px-4 py-2 text-sm font-semibold hover:bg-red-100 active:bg-red-200">
             Delete
           </button>
@@ -189,16 +194,16 @@
         <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Total Items</div>
         <div id="statTotal" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
       </button>
-      <button data-card="active" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-teal-400">
-        <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Active</div>
-        <div id="statActive" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
-      </button>
+      <div id="statBinsToCountTile" class="rounded-xl bg-white p-3 sm:p-4 shadow-sm ring-1 ring-slate-200">
+        <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Bins to count</div>
+        <div id="statBinsToCount" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
+      </div>
       <div id="statPhysicalTile" class="hidden rounded-xl bg-white p-3 sm:p-4 shadow-sm ring-1 ring-slate-200">
-        <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Physical QTY</div>
+        <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Opening Stock Qty</div>
         <div id="statPhysical" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
       </div>
       <button data-card="TO COUNT" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-amber-400">
-        <div class="text-xs font-medium uppercase tracking-wide text-amber-700">To count</div>
+        <div class="text-xs font-medium uppercase tracking-wide text-amber-700">Items to count</div>
         <div id="statToCount" class="num mt-1 text-xl font-bold sm:text-2xl text-amber-700">0</div>
       </button>
       <button data-card="MISMATCH" id="statMismatchTile" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-red-400">
@@ -220,7 +225,6 @@
         <option value="MISMATCH">MISMATCH</option>
         <option value="TO COUNT">TO COUNT</option>
         <option value="MATCH">MATCH</option>
-        <option value="NO STOCK">NO STOCK</option>
       </select>
       <button id="btnReset" class="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100">Reset</button>
       <span id="rowCount" class="ml-auto text-sm text-slate-500"></span>
@@ -253,7 +257,7 @@
         <button id="btnSqlCsv" class="hidden rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100">Download result (.csv)</button>
         <span id="sqlMeta" class="ml-auto text-sm text-slate-500"></span>
       </div>
-      <p class="mt-2 text-xs text-slate-500">Table <code>items</code>, view <code>v_item_check</code> (adds <code>status</code>: MATCH, MISMATCH, TO COUNT or NO STOCK). Changes made here are saved.</p>
+      <p class="mt-2 text-xs text-slate-500">Table <code>items</code>, view <code>v_item_check</code> (adds <code>status</code>: MATCH, MISMATCH or TO COUNT). Changes made here are saved.</p>
     </div>
     <div id="sqlError" class="mt-3 hidden rounded-lg border border-red-200 bg-red-50 px-4 py-3 font-mono text-sm text-red-700"></div>
     <div id="sqlResult" class="mt-3 overflow-x-auto rounded-xl bg-white shadow-sm ring-1 ring-slate-200"></div>
@@ -293,7 +297,7 @@
           <dd id="dPhys" class="num mt-1 text-xl font-bold"></dd>
         </div>
         <div class="rounded-lg bg-slate-50 p-3">
-          <dt class="text-xs text-slate-500">Verifier 1</dt>
+          <dt class="text-xs text-slate-500">Counter 1</dt>
           <dd id="dV1" class="num mt-1 text-xl font-bold"></dd>
         </div>
         <div class="rounded-lg bg-slate-50 p-3">
@@ -346,26 +350,10 @@
         <input name="bin_location" list="binList" autocomplete="off" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
         <datalist id="binList"></datalist>
       </label>
-      <label id="physField" class="block text-sm">
-        <span class="font-medium">Physical Stock QTY</span>
-        <input name="physical_stock" type="number" inputmode="numeric" min="0" step="1" value="0" class="num mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500 read-only:bg-slate-100 read-only:text-slate-600">
-      </label>
-      <!-- Shown only for a saved item that has Physical Stock; its Physical Stock is then locked -->
-      <div id="verifyFields" class="hidden grid-cols-2 gap-3">
-        <label class="block text-sm">
-          <span class="font-medium">Verifier 1 (Count)</span>
-          <input name="verifier1_count" type="number" inputmode="numeric" min="0" step="1" class="num mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
-        </label>
-        <label class="block text-sm">
-          <span class="font-medium">Verifier 2 (Count)</span>
-          <input name="verifier2_count" type="number" inputmode="numeric" min="0" step="1" class="num mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
-        </label>
-      </div>
       <label class="flex items-center gap-2 text-sm">
         <input name="active" type="checkbox" checked class="h-4 w-4 accent-teal-700">
         <span class="font-medium">Active</span>
       </label>
-      <p id="itemPreview" class="text-sm text-slate-500"></p>
       <p id="itemError" class="hidden rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700"></p>
     </div>
     <div class="flex justify-end gap-2 border-t border-slate-100 px-5 py-3">
@@ -397,7 +385,8 @@
     </div>
     <div class="space-y-3 px-5 py-4 text-sm">
       <p class="text-slate-600">Choose a <b>.csv</b> or <b>.xlsx</b> file with the columns
-        <i>Item Name, SKU, ItemRef, Warehouse, Bin Location, Physical Stock QTY, Verifier 1 Count, Verifier 2 Count, Active</i>. An existing SKU is updated, a new SKU is added.
+        <i>Item Name, SKU, ItemRef, Warehouse, Bin Location, Active</i>. An existing SKU is updated, a new SKU is added.
+        Opening Stock Qty is never imported — it fills in on its own as bins get counted.
         Or choose a <b>.db</b> backup to restore.</p>
       <button id="btnTemplate" type="button" class="text-teal-700 underline hover:text-teal-900">Download import template</button>
       <input id="importFile" type="file" accept=".csv,.xlsx,.xls,.db,.sqlite,.sqlite3" class="block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-teal-50 file:px-3 file:py-2 file:font-medium file:text-teal-800 hover:file:bg-teal-100">
@@ -411,22 +400,70 @@
   </div>
 </div>
 
+<!-- Zoho Opening Balance preview -->
+<div id="zohoPreviewModal" class="modal-bg fixed inset-0 z-40 hidden items-center justify-center p-4">
+  <div class="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-xl bg-white shadow-xl">
+    <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+      <div>
+        <h2 class="text-lg font-semibold">Zoho Opening Balance preview</h2>
+        <p id="zohoPreviewSummary" class="text-sm text-slate-500"></p>
+      </div>
+      <button type="button" data-close aria-label="Close" class="-mr-2 rounded-lg px-2 text-2xl leading-none text-slate-400 hover:bg-slate-100">×</button>
+    </div>
+    <div class="flex-1 overflow-auto px-5 py-3">
+      <table class="w-full text-left text-sm">
+        <thead class="sticky top-0 bg-white text-xs font-semibold uppercase tracking-wide text-slate-500">
+          <tr>
+            <th class="px-3 py-1.5">Item Name</th>
+            <th class="px-3 py-1.5">SKU</th>
+            <th class="px-3 py-1.5 text-right">Opening Stock</th>
+            <th class="px-3 py-1.5">Location Name</th>
+            <th class="px-3 py-1.5">Bin Name</th>
+            <th class="px-3 py-1.5 text-right">Bin Quantity</th>
+          </tr>
+        </thead>
+        <tbody id="zohoPreviewBody"></tbody>
+      </table>
+    </div>
+    <div class="flex items-center justify-between gap-3 border-t border-slate-100 px-5 py-3">
+      <p class="text-xs text-slate-400">Opening Stock Value left blank · TrackSerialNumber / Track Batches = FALSE · Enable Bin Tracking = TRUE</p>
+      <div class="flex shrink-0 gap-2">
+        <button type="button" data-close class="rounded-lg px-4 py-2 text-sm hover:bg-slate-100">Close</button>
+        <button type="button" id="zohoPreviewDownload" class="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800">Download CSV</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Sign-in (shared mode) -->
 <div id="loginView" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-100 p-4">
   <form id="loginForm" class="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl ring-1 ring-slate-200" novalidate>
     <h1 class="text-xl font-bold text-teal-800">Item Checker</h1>
-    <p class="mt-1 text-sm text-slate-500">Sign in to see the shared item list.</p>
+    <p class="mt-1 text-sm text-slate-500">Enter the access code to see the shared item list.</p>
     <label class="mt-4 block text-sm">
-      <span class="font-medium">Email</span>
-      <input name="email" type="email" autocomplete="username" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+      <span class="font-medium">Access code</span>
+      <input name="code" type="password" autocomplete="off" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
     </label>
-    <label class="mt-3 block text-sm">
-      <span class="font-medium">Password</span>
-      <input name="password" type="password" autocomplete="current-password" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
-    </label>
+    <div id="loginRoleWarehouse" class="hidden">
+      <label class="mt-4 block text-sm">
+        <span class="font-medium">I am counting as</span>
+        <select name="role" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+          <option value="">Select role…</option>
+          <option value="counter">Counter</option>
+          <option value="verifier">Verifier</option>
+        </select>
+      </label>
+      <label class="mt-4 block text-sm">
+        <span class="font-medium">Warehouse</span>
+        <select name="warehouse" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+          <option value="">Select warehouse…</option>
+          <option value="HC WH3 BAESA">HC WH3 BAESA</option>
+          <option value="HC WH1 BANAWE">HC WH1 BANAWE</option>
+        </select>
+      </label>
+    </div>
     <p id="loginError" class="mt-3 hidden rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700"></p>
-    <button type="submit" class="mt-4 w-full rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50">Sign in</button>
-    <p class="mt-3 text-xs text-slate-500">No account? Ask the person who sent you this link to add you.</p>
+    <button type="submit" class="mt-4 w-full rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50">Continue</button>
   </form>
 </div>
 
@@ -444,13 +481,17 @@
 // ---------- Config ----------
 const SQLJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/';
 const LS_DB = 'itemchecker.db.v1';
-// Shared online database (Supabase → Project Settings → API). Leave empty to keep data in this browser only.
-const SUPABASE_URL = '';
-const SUPABASE_ANON_KEY = '';
-const ONLINE = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
+// Shared online list, hosted on Railway. Leave API_BASE_URL empty to keep data in this browser only.
+const API_BASE_URL = 'http://localhost:54330'; // TEMP local test value — revert before commit
+const ONLINE = !!API_BASE_URL;
+const LS_ACCESS_CODE = 'itemchecker.accessCode';
 const LS_SAMPLE = 'itemchecker.sample';
-const HEADERS = ['Item Name', 'SKU', 'ItemRef', 'Warehouse', 'Bin Location', 'Physical Stock QTY', 'Verifier 1 Count', 'Verifier 2 Count', 'Active'];
-const COL_WIDTHS = [{ wch: 34 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 8 }, { wch: 14 }];
+// Phone-app-only: which device this is, so one person's entries can't be edited by the other.
+const LS_ROLE = 'itemchecker.role'; // 'counter' | 'verifier'
+const LS_WAREHOUSE = 'itemchecker.warehouse'; // locks the Item Search / All Items lists to one warehouse
+const HEADERS = ['Item Name', 'SKU', 'ItemRef', 'Warehouse', 'Bin Location', 'Opening Stock Qty', 'Active']; // export only — see IMPORT_HEADERS
+const IMPORT_HEADERS = ['Item Name', 'SKU', 'ItemRef', 'Warehouse', 'Bin Location', 'Active']; // Opening Stock Qty is never imported
+const COL_WIDTHS = [{ wch: 34 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 18 }, { wch: 8 }, { wch: 14 }];
 
 // Older databases still have a committed_stock column; it is no longer used.
 const SCHEMA = `
@@ -461,9 +502,8 @@ CREATE TABLE IF NOT EXISTS items (
   item_ref        TEXT    NOT NULL DEFAULT '',
   warehouse       TEXT    NOT NULL DEFAULT '',
   bin_location    TEXT    NOT NULL DEFAULT '',
+  category        TEXT    NOT NULL DEFAULT '',
   physical_stock  INTEGER NOT NULL DEFAULT 0 CHECK (physical_stock  >= 0),
-  verifier1_count INTEGER CHECK (verifier1_count >= 0),
-  verifier2_count INTEGER CHECK (verifier2_count >= 0),
   active          INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
   created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
@@ -471,30 +511,110 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE TRIGGER IF NOT EXISTS trg_items_updated AFTER UPDATE ON items
 BEGIN
   UPDATE items SET updated_at = datetime('now','localtime') WHERE id = OLD.id;
+END;
+-- One row per bin an item was actually found/counted in; an item can span several bins.
+CREATE TABLE IF NOT EXISTS bin_counts (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id         INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  bin_location    TEXT    NOT NULL DEFAULT '',
+  counter_count   INTEGER CHECK (counter_count >= 0),
+  verifier_count  INTEGER CHECK (verifier_count >= 0),
+  -- Set once the mobile app's "Submit" is tapped, so that entry stops showing in its draft list
+  -- there (the web app's All Items / Item Search views keep showing it either way).
+  submitted       INTEGER NOT NULL DEFAULT 0 CHECK (submitted IN (0,1)),
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE TRIGGER IF NOT EXISTS trg_bin_counts_updated AFTER UPDATE ON bin_counts
+BEGIN
+  UPDATE bin_counts SET updated_at = datetime('now','localtime') WHERE id = OLD.id;
+END;
+-- Opening Stock Qty is never typed in by hand: it is the sum of Verifier counts from bins that have
+-- actually been submitted — a draft entry (even one with both Counter and Verifier filled in) does
+-- not count until "Submit" is tapped, so it doesn't inflate Opening Stock before it's confirmed final.
+CREATE TRIGGER IF NOT EXISTS trg_bin_counts_stock_ins AFTER INSERT ON bin_counts
+BEGIN
+  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = NEW.item_id AND submitted = 1)
+  WHERE id = NEW.item_id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_bin_counts_stock_upd AFTER UPDATE ON bin_counts
+BEGIN
+  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = NEW.item_id AND submitted = 1)
+  WHERE id = NEW.item_id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_bin_counts_stock_del AFTER DELETE ON bin_counts
+BEGIN
+  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = OLD.item_id AND submitted = 1)
+  WHERE id = OLD.item_id;
 END;`;
-// Items with stock are counted by two verifiers; an item with 0 stock gets its count typed into Physical Stock.
+// An item can be counted across several bins (bin_counts, one row per bin). Counter and Verifier
+// count each bin independently; the Verifier's count is the final/authoritative quantity for that
+// bin. physical_stock (Opening Stock Qty) is never set by hand — triggers above keep it equal to
+// the sum of all bins' Verifier counts, ready to upload as the item's opening stock in Zoho later.
 const VIEW = `
 CREATE VIEW v_item_check AS
-SELECT id, item_name, sku, item_ref, warehouse, bin_location, physical_stock,
-       verifier1_count, verifier2_count, active,
-       CASE WHEN physical_stock = 0 THEN 'NO STOCK'
-            WHEN verifier1_count IS NULL OR verifier2_count IS NULL THEN 'TO COUNT'
-            WHEN verifier1_count = physical_stock AND verifier2_count = physical_stock THEN 'MATCH'
-            ELSE 'MISMATCH' END AS status,
-       updated_at
-FROM items;`;
-function countStatus(p, v1, v2) {
-  if (p === 0) return 'NO STOCK';
-  if (v1 === null || v2 === null) return 'TO COUNT';
-  return v1 === p && v2 === p ? 'MATCH' : 'MISMATCH';
+SELECT i.id, i.item_name, i.sku, i.item_ref, i.warehouse, i.bin_location, i.category, i.physical_stock, i.active,
+       COALESCE(bc.entry_count, 0) AS entry_count,
+       COALESCE(bc.pending_count, 0) AS pending_count,
+       COALESCE(bc.counted_total, 0) AS counted_total,
+       CASE WHEN COALESCE(bc.entry_count, 0) = 0 THEN 'TO COUNT'
+            WHEN bc.pending_count > 0 THEN 'TO COUNT'
+            WHEN bc.mismatched_count > 0 THEN 'MISMATCH'
+            ELSE 'MATCH' END AS status,
+       i.updated_at
+FROM items i
+LEFT JOIN (
+  -- A brand-new blank entry (from "+ Add new entry", not yet touched) doesn't count as work still
+  -- pending — only a row with at least one of its two counts filled in represents real progress.
+  SELECT item_id,
+         COUNT(*) AS entry_count,
+         SUM(CASE WHEN verifier_count IS NULL THEN 1 ELSE 0 END) AS pending_count,
+         SUM(COALESCE(verifier_count, 0)) AS counted_total,
+         SUM(CASE WHEN counter_count IS NOT NULL AND verifier_count IS NOT NULL
+                    AND counter_count <> verifier_count THEN 1 ELSE 0 END) AS mismatched_count
+  FROM bin_counts
+  WHERE NOT (counter_count IS NULL AND verifier_count IS NULL)
+  GROUP BY item_id
+) bc ON bc.item_id = i.id;`;
+
+// Bin Location picker for the Item Search tab: hardcoded HC WH3 BAESA bins, grouped by zone,
+// filtered by the item's Category Name (from Zoho). A category with no known zone shows every bin.
+const BIN_ZONES = {
+  "Chandelier": ["CH-ALE01-PL-BN01", "CH-ALE01-PL-BN02", "CH-ALE01-PL-BN03", "CH-ALE01-PL-BN04", "CH-ALE01-PL-BN05", "CH-ALE02-PL-BN01", "CH-ALE02-PL-BN02", "CH-ALE02-PL-BN03", "CH-ALE02-PL-BN04", "CH-ALE02-PL-BN05", "CH-ALE02-PL-BN06", "CH-ALE03-PL-BN01", "CH-ALE03-PL-BN02", "CH-ALE03-PL-BN03", "CH-ALE03-PL-BN04", "CH-ALE03-PL-BN05", "CH-ALE03-PL-BN06", "CH-ALE03-PL-BN07", "CH-ALE04-PL-BN01", "CH-ALE04-PL-BN02", "CH-ALE04-PL-BN03", "CH-ALE04-PL-BN04", "CH-ALE04-PL-BN05", "CH-ALE04-PL-BN06", "CH-ALE05-PL-BN01", "CH-ALE05-PL-BN02", "CH-ALE05-PL-BN03", "CH-ALE05-PL-BN04", "CH-ALE05-PL-BN05", "CH-ALE05-PL-BN06", "CH-ALE06-PL-BN01", "CH-ALE06-PL-BN02", "CH-ALE06-PL-BN03", "CH-ALE06-PL-BN04", "CH-ALE06-PL-BN05", "CH-ALE06-PL-BN06", "CH-ALE06-PL-BN07", "CH-ALE07-PL-BN01", "CH-ALE07-PL-BN02", "CH-ALE07-PL-BN03", "CH-ALE07-PL-BN04", "CH-ALE07-PL-BN05", "CH-ALE07-PL-BN06", "CH-ALE08-PL-BN01", "CH-ALE08-PL-BN02", "CH-ALE08-PL-BN03", "CH-ALE08-PL-BN04", "CH-ALE08-PL-BN05", "CH-ALE08-PL-BN06", "CH-ALE08-PL-BN07", "CH-ALE09-PL-BN01", "CH-ALE09-PL-BN02", "CH-ALE09-PL-BN03", "CH-ALE09-PL-BN04", "CH-ALE09-PL-BN05", "CH-ALE09-PL-BN06", "CH-ALE09-PL-BN07", "CH-ALE09-PL-BN08"],
+  "Pendant Light": ["PL-ALE01-PLBN01", "PL-ALE01-PLBN02", "PL-ALE01-PLBN03", "PL-ALE01-PLBN04", "PL-ALE01-PLBN05", "PL-ALE01-PLBN06", "PL-ALE01-PLBN07", "PL-ALE02-PLBN01", "PL-ALE02-PLBN02", "PL-ALE02-PLBN03", "PL-ALE02-PLBN04", "PL-ALE02-PLBN05", "PL-ALE02-PLBN06", "PL-ALE02-PLBN07", "PL-ALE03-PLBN01", "PL-ALE03-PLBN02", "PL-ALE03-PLBN03", "PL-ALE03-PLBN04", "PL-ALE03-PLBN05", "PL-ALE03-PLBN06", "PL-ALE03-PLBN07", "PL-ALE04-PLBN01", "PL-ALE04-PLBN02", "PL-ALE04-PLBN03", "PL-ALE04-PLBN04", "PL-ALE04-PLBN05", "PL-ALE04-PLBN06", "PL-ALE04-PLBN07", "PL-ALE05-PLBN01", "PL-ALE05-PLBN02", "PL-ALE05-PLBN03", "PL-ALE05-PLBN04", "PL-ALE05-PLBN05", "PL-ALE05-PLBN06", "PL-ALE05-PLBN07", "PL-ALE05-PLBN08", "PL-ALE05-PLBN09", "PL-ALE06-PLBN01", "PL-ALE06-PLBN02", "PL-ALE06-PLBN03", "PL-ALE06-PLBN04", "PL-ALE06-PLBN05", "PL-ALE06-PLBN06", "PL-ALE07-PLBN01", "PL-ALE07-PLBN02", "PL-ALE07-PLBN03", "PL-ALE07-PLBN04", "PL-ALE07-PLBN05", "PL-ALE07-PLBN06", "PL-ALE08-PLBN01", "PL-ALE08-PLBN02", "PL-ALE08-PLBN03", "PL-ALE08-PLBN04", "PL-ALE08-PLBN05", "PL-ALE08-PLBN06", "MZN2-PL-ALE01-PLBN01", "MZN2-PL-ALE01-PLBN02", "MZN2-PL-ALE01-PLBN03", "MZN2-PL-ALE01-PLBN04", "MZN2-PL-ALE01-PLBN05", "MZN2-PL-ALE01-PLBN06", "MZN2-PL-ALE01-PLBN07", "MZN2-PL-ALE02-PLBN01", "MZN2-PL-ALE02-PLBN02", "MZN2-PL-ALE02-PLBN03", "MZN2-PL-ALE02-PLBN04", "MZN2-PL-ALE02-PLBN05", "MZN2-PL-ALE02-PLBN06", "MZN2-PL-ALE02-PLBN07", "MZN2-PL-ALE03-PLBN01", "MZN2-PL-ALE03-PLBN02", "MZN2-PL-ALE03-PLBN03", "MZN2-PL-ALE03-PLBN04", "MZN2-PL-ALE03-PLBN05", "MZN2-PL-ALE03-PLBN06", "MZN2-PL-ALE03-PLBN07", "MZN2-PL-ALE04-PLBN01", "MZN2-PL-ALE04-PLBN02", "MZN2-PL-ALE04-PLBN03", "MZN2-PL-ALE04-PLBN04", "MZN2-PL-ALE04-PLBN05", "MZN2-PL-ALE04-PLBN06", "MZN2-PL-ALE04-PLBN07"],
+  "Wall Light": ["WL-ALE01-PLBIN01", "WL-ALE01-PLBIN02", "WL-ALE01-PLBIN03", "WL-ALE01-PLBIN04", "WL-ALE01-PLBIN05", "WL-ALE01-PLBIN06", "WL-ALE01-PLBIN07", "WL-ALE01-PLBIN08", "WL-ALE01-PLBIN09", "WL-ALE01-PLBIN10", "WL-ALE01-PLBIN11", "WL-ALE01-PLBIN12", "WL-ALE01-PLBIN13", "WL-ALE01-PLBIN14", "WL-ALE01-PLBIN15", "WL-ALE02-PLBIN01", "WL-ALE02-PLBIN02", "WL-ALE02-PLBIN03", "WL-ALE02-PLBIN04", "WL-ALE02-PLBIN05", "WL-ALE02-PLBIN06", "WL-ALE02-PLBIN07", "WL-ALE02-PLBIN08", "WL-ALE02-PLBIN09", "WL-ALE02-PLBIN10", "WL-ALE02-PLBIN11", "WL-ALE02-PLBIN12", "WL-ALE02-PLBIN13", "WL-ALE02-PLBIN14", "WL-ALE02-PLBIN15", "WL-ALE03-PLBIN01", "WL-ALE03-PLBIN02", "WL-ALE03-PLBIN03", "WL-ALE03-PLBIN04", "WL-ALE03-PLBIN05", "WL-ALE03-PLBIN06", "WL-ALE03-PLBIN07", "WL-ALE03-PLBIN08", "WL-ALE03-PLBIN09", "WL-ALE03-PLBIN10", "WL-ALE03-PLBIN11", "WL-ALE03-PLBIN12", "WL-ALE03-PLBIN13", "WL-ALE03-PLBIN14", "WL-ALE03-PLBIN15", "WL-ALE03-PLBIN16", "WL-ALE04-PLBIN01", "WL-ALE04-PLBIN02", "WL-ALE04-PLBIN03", "WL-ALE04-PLBIN04", "WL-ALE04-PLBIN05", "WL-ALE04-PLBIN06", "WL-ALE04-PLBIN07", "WL-ALE04-PLBIN08", "WL-ALE04-PLBIN09", "WL-ALE04-PLBIN10", "WL-ALE04-PLBIN11", "WL-ALE04-PLBIN12", "WL-ALE04-PLBIN13", "WL-ALE04-PLBIN14", "WL-ALE04-PLBIN15", "WL-ALE05-PLBIN01", "WL-ALE05-PLBIN02", "WL-ALE05-PLBIN03", "WL-ALE05-PLBIN04", "WL-ALE05-PLBIN05", "WL-ALE05-PLBIN06", "WL-ALE05-PLBIN07", "WL-ALE05-PLBIN08", "WL-ALE05-PLBIN09", "WL-ALE05-PLBIN10", "WL-ALE05-PLBIN11", "WL-ALE05-PLBIN12", "WL-ALE05-PLBIN13", "WL-ALE05-PLBIN14"],
+  "Table Lamp": ["TL-ALE01-PLBN01", "TL-ALE01-PLBN02", "TL-ALE01-PLBN03", "TL-ALE01-PLBN04", "TL-ALE01-PLBN05", "TL-ALE01-PLBN06", "TL-ALE01-PLBN07", "TL-ALE01-PLBN08", "TL-ALE01-PLBN09", "TL-ALE01-PLBN10", "TL-ALE02-PLBN01", "TL-ALE02-PLBN02", "TL-ALE02-PLBN03", "TL-ALE02-PLBN04", "TL-ALE02-PLBN05", "TL-ALE02-PLBN06", "TL-ALE02-PLBN07", "TL-ALE02-PLBN08", "TL-ALE02-PLBN09"],
+  "Floor Lamp": ["FL-ALE01-PLBN01", "FL-ALE01-PLBN02", "FL-ALE01-PLBN03", "FL-ALE01-PLBN04", "FL-ALE01-PLBN05", "FL-ALE01-PLBN06", "FL-ALE01-PLBN07", "FL-ALE02-PLBN01", "FL-ALE02-PLBN02", "FL-ALE02-PLBN03", "FL-ALE02-PLBN04", "FL-ALE02-PLBN05", "FL-ALE02-PLBN06", "FL-ALE02-PLBN07", "FL-ALE02-PLBN08"],
+  "Ceiling Light": ["CL-ALE01-PLBN01", "CL-ALE01-PLBN02", "CL-ALE01-PLBN03", "CL-ALE01-PLBN04", "CL-ALE01-PLBN05", "CL-ALE01-PLBN06", "CL-ALE02-PLBN01", "CL-ALE02-PLBN02", "CL-ALE02-PLBN03", "CL-ALE02-PLBN04", "CL-ALE02-PLBN05", "CL-ALE02-PLBN06"],
+};
+const ALL_BINS = Object.values(BIN_ZONES).flat();
+const CATEGORY_TO_ZONE = {
+  'Chandeliers': 'Chandelier',
+  'Cluster Chandeliers': 'Chandelier',
+  'Ceiling Lights': 'Ceiling Light',
+  'Semi Flush Mounted Lights': 'Ceiling Light',
+  'Wall Lights': 'Wall Light',
+  'Outdoor Wall Lights': 'Wall Light',
+  'Pendant Lights': 'Pendant Light',
+  'Outdoor Pendant Lights': 'Pendant Light',
+  'Floor Lamps': 'Floor Lamp',
+  'Outdoor Floor Lamps': 'Floor Lamp',
+  'Table Lamps': 'Table Lamp',
+  'Outdoor Table Lamps': 'Table Lamp',
+  'Rechargeable Table Lamps': 'Table Lamp',
+};
+function binsForCategory(category) {
+  const zone = CATEGORY_TO_ZONE[String(category || '').trim()];
+  return zone ? BIN_ZONES[zone] : ALL_BINS;
 }
 
+// physical_stock (Opening Stock Qty) is always 0 here — it only fills in once bins get counted.
 const SAMPLE_ITEMS = [
-  ['Nordic Dining Chair', 'HC-CHR-001', 'A-01', 120, 120, 120, 1],
-  ['Oak Coffee Table',    'HC-TBL-014', 'A-02', 15,  15,  14,  1],
-  ['Rattan Floor Lamp',   'HC-LMP-077', '',     0,   null, null, 0],
-  ['Linen Throw Pillow',  'HC-PLW-203', 'B-03', 40,  null, null, 1],
-  ['Ceramic Vase Set',    'HC-DEC-310', 'B-04', 60,  60,  null, 1],
+  ['Nordic Dining Chair', 'HC-CHR-001', 'A-01', 0, 1],
+  ['Oak Coffee Table',    'HC-TBL-014', 'A-02', 0, 1],
+  ['Rattan Floor Lamp',   'HC-LMP-077', '',     0, 0],
+  ['Linen Throw Pillow',  'HC-PLW-203', 'B-03', 0, 1],
+  ['Ceramic Vase Set',    'HC-DEC-310', 'B-04', 0, 1],
 ];
 
 const PRESETS = [
@@ -502,11 +622,11 @@ const PRESETS = [
 FROM v_item_check
 GROUP BY status
 ORDER BY CASE status WHEN 'MISMATCH' THEN 1 WHEN 'TO COUNT' THEN 2 WHEN 'MATCH' THEN 3 ELSE 4 END;`],
-  ['Mismatch', `SELECT item_name, sku, bin_location, physical_stock, verifier1_count, verifier2_count
+  ['Mismatch', `SELECT item_name, sku, bin_location, physical_stock, counted_total
 FROM v_item_check
 WHERE status = 'MISMATCH'
 ORDER BY item_name;`],
-  ['To count (active)', `SELECT item_name, sku, bin_location, physical_stock, verifier1_count, verifier2_count
+  ['To count (active)', `SELECT item_name, sku, bin_location, physical_stock, counted_total
 FROM v_item_check
 WHERE active = 1 AND status = 'TO COUNT'
 ORDER BY bin_location, item_name;`],
@@ -514,22 +634,34 @@ ORDER BY bin_location, item_name;`],
 FROM items
 WHERE active = 0
 ORDER BY item_name;`],
-  ['Recently updated', `SELECT item_name, sku, physical_stock, verifier1_count, verifier2_count, updated_at
+  ['Recently updated', `SELECT item_name, sku, physical_stock, updated_at
 FROM items
 ORDER BY updated_at DESC
 LIMIT 20;`],
+  ['Bin count entries', `SELECT i.item_name, i.sku, bc.bin_location, bc.counter_count, bc.verifier_count, bc.updated_at
+FROM bin_counts bc
+JOIN items i ON i.id = bc.item_id
+ORDER BY i.item_name, bc.bin_location;`],
   ['Schema', `SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%';`],
 ];
 
 let SQL, db;
-let sb = null; // Supabase client (shared mode)
-// snapshot: id -> FIELDS values as last loaded from Supabase; local edits are diffed against it.
-const sync = { snapshot: new Map(), version: null, busy: false, dirty: false, online: true, email: '' };
-const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'physical_stock', 'verifier1_count', 'verifier2_count', 'active'];
+// snapshot/bcSnapshot: id -> FIELDS/BC_FIELDS values as last loaded from the server; local edits are diffed against them.
+const sync = { snapshot: new Map(), bcSnapshot: new Map(), version: null, dirty: false, online: true };
+let syncInFlight = null; // the one sync run currently in progress, if any — see ensureSynced()
+const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active'];
+const BC_FIELDS = ['item_id', 'bin_location', 'counter_count', 'verifier_count', 'submitted'];
 const state = { search: '', active: 'all', status: 'all', sortCol: 'item_name', sortDir: 'asc' };
+// Desktop "All Items" table: the item row currently expanded inline to show its bin breakdown
+// (summarizing what's been counted on the mobile app), or null if none is expanded.
+let expandedItemId = null;
 // The phone app (Android APK) hides Physical Stock: the verifiers type their counts into the item card.
 // build-www.mjs sets this to true for the APK; in a browser the page keeps its normal screens.
 const PHONE_APP = !!window.Capacitor;
+// Set once at login (phone app only) — gates which Counter/Verifier field this device can edit and
+// who can tap Submit, and locks the item lists to one warehouse. Stays null on the web app.
+let ROLE = null;
+let LOCKED_WAREHOUSE = null;
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => document.querySelectorAll(s);
 
@@ -607,14 +739,21 @@ function exec(sql, params = []) { db.run(sql, params); }
 
 // Creates the tables, and upgrades databases made before the ItemRef / Warehouse / Bin / Verifier columns existed.
 function ensureSchema(d) {
+  d.exec('PRAGMA foreign_keys = ON;'); // needed for bin_counts rows to cascade-delete with their item
+  // Trigger bodies can change between code versions (e.g. Opening Stock's sum now requires
+  // submitted = 1) — drop them first so SCHEMA's CREATE TRIGGER IF NOT EXISTS actually recreates
+  // them with the current definition, instead of leaving a stale body in an existing database.
+  d.exec(`
+    DROP TRIGGER IF EXISTS trg_bin_counts_stock_ins;
+    DROP TRIGGER IF EXISTS trg_bin_counts_stock_upd;
+    DROP TRIGGER IF EXISTS trg_bin_counts_stock_del;`);
   d.exec(SCHEMA);
   const cols = d.exec('PRAGMA table_info(items)')[0].values.map((c) => c[1]);
   for (const c of ['item_ref', 'warehouse', 'bin_location']) {
     if (!cols.includes(c)) d.exec(`ALTER TABLE items ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
   }
-  for (const c of ['verifier1_count', 'verifier2_count']) {
-    if (!cols.includes(c)) d.exec(`ALTER TABLE items ADD COLUMN ${c} INTEGER CHECK (${c} >= 0)`);
-  }
+  const bcCols = d.exec('PRAGMA table_info(bin_counts)')[0].values.map((c) => c[1]);
+  if (!bcCols.includes('submitted')) d.exec('ALTER TABLE bin_counts ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0');
   d.exec('DROP VIEW IF EXISTS v_item_check;' + VIEW);
 }
 
@@ -624,9 +763,9 @@ function persist() {
   if (!ok) toast('Could not save in the browser (storage full or blocked). Export a .db backup now.', 'error');
 }
 
-// ---------- Shared mode (Supabase) ----------
-// The page works on a local SQLite copy of the online list. After each change the
-// differences are sent to Supabase and the list is reloaded; a change counter
+// ---------- Shared mode (Railway API) ----------
+// The page works on a local SQLite copy of the shared list. After each change the
+// differences are sent to the server and the list is reloaded; a change counter
 // (sync_state.version) tells the page when someone else changed something.
 function localTime(iso) {
   const d = new Date(iso);
@@ -634,45 +773,59 @@ function localTime(iso) {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
-function check({ data, error }) {
-  if (error) throw new Error(error.message);
-  return data;
+async function apiFetch(path, opts = {}) {
+  let res;
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, {
+      ...opts,
+      headers: { Authorization: `Bearer ${lsGet(LS_ACCESS_CODE) || ''}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    });
+  } catch {
+    throw new Error('Could not reach the server.');
+  }
+  if (res.status === 401) {
+    lsDel(LS_ACCESS_CODE);
+    toast('Access code no longer valid.', 'error');
+    location.reload();
+    throw new Error('UNAUTHORIZED');
+  }
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Server error (${res.status})`);
+  return res.status === 204 ? null : res.json();
 }
 async function fetchVersion() {
-  const rows = check(await sb.from('sync_state').select('version').eq('id', 1));
-  if (!rows.length) throw new Error('The sync_state table is empty. Run supabase_setup.sql in Supabase.');
-  return rows[0].version;
+  const { version } = await apiFetch('/api/version');
+  return version;
 }
 async function fetchItems() {
-  const rows = [];
-  for (let from = 0; ; from += 1000) { // Supabase returns at most 1000 rows per request
-    const page = check(await sb.from('items').select(`id,${FIELDS.join(',')},created_at,updated_at`)
-      .order('id').range(from, from + 999));
-    for (const r of page) {
-      r.item_ref ??= ''; r.warehouse ??= ''; r.bin_location ??= '';
-      r.verifier1_count ??= null; r.verifier2_count ??= null;
-    }
-    rows.push(...page);
-    if (page.length < 1000) return rows;
-  }
+  return apiFetch('/api/items');
 }
-function loadRows(rows) {
+async function fetchBinCounts() {
+  const rows = await apiFetch('/api/bin_counts');
+  for (const r of rows) { r.counter_count ??= null; r.verifier_count ??= null; }
+  return rows;
+}
+function loadRows(rows, bcRows) {
   const nd = new SQL.Database();
   ensureSchema(nd);
   nd.exec('BEGIN');
   const st = nd.prepare(`INSERT INTO items (id, ${FIELDS.join(', ')}, created_at, updated_at) VALUES (${Array(FIELDS.length + 3).fill('?').join(',')})`);
   for (const r of rows) st.run([r.id, ...FIELDS.map((f) => r[f]), localTime(r.created_at), localTime(r.updated_at)]);
   st.free();
+  const bst = nd.prepare(`INSERT INTO bin_counts (id, ${BC_FIELDS.join(', ')}, created_at, updated_at) VALUES (${Array(BC_FIELDS.length + 3).fill('?').join(',')})`);
+  for (const r of bcRows) bst.run([r.id, ...BC_FIELDS.map((f) => r[f]), localTime(r.created_at), localTime(r.updated_at)]);
+  bst.free();
   nd.exec('COMMIT');
   if (db) db.close();
   db = nd;
   sync.snapshot = new Map(rows.map((r) => [r.id, FIELDS.map((f) => r[f])]));
+  sync.bcSnapshot = new Map(bcRows.map((r) => [r.id, BC_FIELDS.map((f) => r[f])]));
 }
 async function pull() {
   const v = await fetchVersion();
   const rows = await fetchItems();
+  const bcRows = await fetchBinCounts();
   if (sync.dirty) return; // a local edit arrived meanwhile; saveOnline() pushes it, then reloads
-  loadRows(rows);
+  loadRows(rows, bcRows);
   sync.version = v;
 }
 async function pushChanges() {
@@ -687,41 +840,68 @@ async function pushChanges() {
     }
   }
   const deletes = [...sync.snapshot.keys()].filter((id) => !seen.has(id));
-  for (let i = 0; i < deletes.length; i += 200) check(await sb.from('items').delete().in('id', deletes.slice(i, i + 200)));
-  for (let i = 0; i < updates.length; i += 500) check(await sb.from('items').upsert(updates.slice(i, i + 500), { onConflict: 'id' }));
-  for (let i = 0; i < inserts.length; i += 500) check(await sb.from('items').insert(inserts.slice(i, i + 500)));
+
+  const bcInserts = [], bcUpdates = [], bcSeen = new Set();
+  for (const r of query(`SELECT id, ${BC_FIELDS.join(', ')} FROM bin_counts`)) {
+    const row = Object.fromEntries(BC_FIELDS.map((f) => [f, r[f]]));
+    const old = sync.bcSnapshot.get(r.id);
+    if (!old) bcInserts.push(row);
+    else {
+      bcSeen.add(r.id);
+      if (BC_FIELDS.some((f, i) => old[i] !== r[f])) bcUpdates.push({ id: r.id, ...row });
+    }
+  }
+  const bcDeletes = [...sync.bcSnapshot.keys()].filter((id) => !bcSeen.has(id));
+
+  if (deletes.length || updates.length || inserts.length || bcDeletes.length || bcUpdates.length || bcInserts.length) {
+    await apiFetch('/api/sync', { method: 'POST', body: JSON.stringify({ deletes, updates, inserts, bcDeletes, bcUpdates, bcInserts }) });
+  }
+}
+// A save (persist()) and the 4-second background poll (pollRemote()) both reach this, and only one
+// of them may touch the network/local db at a time. Previously a save that arrived while a poll was
+// still in flight just flagged sync.dirty and returned immediately, WITHOUT waiting for that flag to
+// actually be serviced — so `await persist()` could resolve before the edit it was meant to push had
+// gone anywhere. ensureSynced() instead folds a late arrival into the one run already in progress and
+// hands back that SAME promise, so every caller's await only resolves once its own request has truly
+// been serviced (pushed and/or pulled), never short-circuited.
+function ensureSynced() {
+  if (!syncInFlight) syncInFlight = runSyncOnce().finally(() => { syncInFlight = null; });
+  return syncInFlight;
+}
+async function runSyncOnce() {
+  const pushing = sync.dirty;
+  if (pushing) $('#savingOverlay').classList.remove('hidden');
+  try {
+    if (pushing) {
+      do { sync.dirty = false; await pushChanges(); } while (sync.dirty);
+      setOnline(true);
+      try { await pull(); render(); } catch { setOnline(false); }
+    } else {
+      const v = await fetchVersion();
+      setOnline(true);
+      if (v !== sync.version) { await pull(); if (!sync.dirty) render(); }
+    }
+  } catch (ex) {
+    if (pushing) toast(`Could not save online: ${ex.message}. Reloading the latest data.`, 'error');
+    else setOnline(false);
+  } finally {
+    if (pushing) $('#savingOverlay').classList.add('hidden');
+  }
+  // More pushes may have queued up (sync.dirty set again) while this run was in flight — service them
+  // before resolving, so nothing this function's caller is waiting on gets left unpushed.
+  if (sync.dirty) return runSyncOnce();
 }
 async function saveOnline() {
-  if (sync.busy) { sync.dirty = true; return; }
-  sync.busy = true;
-  $('#savingOverlay').classList.remove('hidden');
-  try {
-    do { sync.dirty = false; await pushChanges(); } while (sync.dirty);
-    setOnline(true);
-  } catch (ex) {
-    toast(`Could not save online: ${ex.message}. Reloading the latest data.`, 'error');
-  }
-  try { await pull(); render(); } catch { setOnline(false); }
-  sync.busy = false;
-  $('#savingOverlay').classList.add('hidden');
+  sync.dirty = true;
+  return ensureSynced();
 }
 async function pollRemote() {
-  if (!db || sync.busy || document.hidden) return;
-  sync.busy = true;
-  try {
-    const v = await fetchVersion();
-    setOnline(true);
-    if (v !== sync.version) { await pull(); if (!sync.dirty) render(); }
-  } catch {
-    setOnline(false);
-  } finally {
-    sync.busy = false;
-    if (sync.dirty) saveOnline();
-  }
+  if (!db || document.hidden) return;
+  return ensureSynced();
 }
 function setSyncPill(kind) {
   const look = {
-    online: ['bg-emerald-100 text-emerald-800', 'Online · shared', `Signed in as ${sync.email}. Changes are saved for everyone.`],
+    online: ['bg-emerald-100 text-emerald-800', 'Online · shared', 'Changes are saved for everyone.'],
     offline: ['bg-red-100 text-red-800', 'Offline · not saving', 'Cannot reach the online database. Check the internet connection.'],
   }[kind];
   const pill = $('#syncPill');
@@ -734,40 +914,49 @@ function setOnline(on) {
   sync.online = on;
   setSyncPill(on ? 'online' : 'offline');
 }
-function waitForLogin() {
+// Resolves with { code, role, warehouse } — role/warehouse are only asked (and required) on the
+// phone app; on the web they stay null and the fields are hidden.
+function promptForAccessCode() {
   $('#loading').classList.add('hidden');
   const view = $('#loginView'), f = $('#loginForm'), err = $('#loginError');
+  const roleWh = $('#loginRoleWarehouse');
+  roleWh.classList.toggle('hidden', !PHONE_APP);
   view.classList.remove('hidden');
   view.classList.add('flex');
-  setTimeout(() => f.email.focus(), 50);
+  err.classList.add('hidden');
+  setTimeout(() => f.code.focus(), 50);
   return new Promise((resolve) => {
-    f.addEventListener('submit', async (e) => {
+    // Not { once: true } — a failed validation (missing role/warehouse) must not consume the
+    // listener, or the form would stop responding to any further submit attempts.
+    function onSubmit(e) {
       e.preventDefault();
-      err.classList.add('hidden');
-      const btn = f.querySelector('button[type=submit]');
-      btn.disabled = true;
-      const { data, error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.password.value });
-      btn.disabled = false;
-      if (error) {
-        err.textContent = /invalid/i.test(error.message) ? 'Wrong email or password.' : error.message;
+      const code = f.code.value.trim();
+      const role = f.role.value;
+      const warehouse = f.warehouse.value;
+      if (!code || (PHONE_APP && (!role || !warehouse))) {
+        err.textContent = !code ? 'Please enter the access code.' : 'Please select your role and warehouse.';
         err.classList.remove('hidden');
         return;
       }
+      f.removeEventListener('submit', onSubmit);
       view.classList.add('hidden');
       view.classList.remove('flex');
       $('#loading').classList.remove('hidden');
-      resolve(data.session);
-    });
+      resolve({ code, role: role || null, warehouse: warehouse || null });
+    }
+    f.addEventListener('submit', onSubmit);
   });
 }
-$('#btnSignOut').addEventListener('click', async () => {
-  await sb.auth.signOut();
+$('#btnSignOut').addEventListener('click', () => {
+  lsDel(LS_ACCESS_CODE);
+  lsDel(LS_ROLE);
+  lsDel(LS_WAREHOUSE);
   location.reload();
 });
 
 function seedSample() {
   for (const r of SAMPLE_ITEMS) {
-    exec('INSERT INTO items (item_name, sku, bin_location, physical_stock, verifier1_count, verifier2_count, active) VALUES (?,?,?,?,?,?,?)', r);
+    exec('INSERT INTO items (item_name, sku, bin_location, physical_stock, active) VALUES (?,?,?,?,?)', r);
   }
   lsSet(LS_SAMPLE, '1');
 }
@@ -779,6 +968,7 @@ function findSku(sku, exceptId = null) {
 
 function listItems() {
   const where = [], p = [];
+  if (PHONE_APP && LOCKED_WAREHOUSE) { where.push('warehouse = ?'); p.push(LOCKED_WAREHOUSE); }
   if (state.search) {
     const like = '%' + state.search.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
     where.push("(item_name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR item_ref LIKE ? ESCAPE '\\' OR warehouse LIKE ? ESCAPE '\\' OR bin_location LIKE ? ESCAPE '\\')");
@@ -796,12 +986,14 @@ function listItems() {
 }
 
 function totals() {
-  return query(`SELECT COUNT(*) AS total,
-                       COALESCE(SUM(active), 0) AS active,
+  const t = query(`SELECT COUNT(*) AS total,
                        COALESCE(SUM(physical_stock), 0) AS physical,
                        COALESCE(SUM(status = 'TO COUNT'), 0) AS to_count,
                        COALESCE(SUM(status = 'MISMATCH'), 0) AS mismatch
                 FROM v_item_check`)[0];
+  // Bin locations still missing a Counter or Verifier count — the mobile app's own per-bin status.
+  const bins = query(`SELECT COUNT(*) AS n FROM bin_counts WHERE counter_count IS NULL OR verifier_count IS NULL`)[0];
+  return { ...t, bins_to_count: bins.n };
 }
 
 // ---------- Rendering ----------
@@ -812,14 +1004,64 @@ const BADGE = {
   'MISMATCH': 'bg-red-100 text-red-700 ring-red-200',
   'TO COUNT': 'bg-amber-100 text-amber-800 ring-amber-200',
   'MATCH': 'bg-emerald-100 text-emerald-700 ring-emerald-200',
-  'NO STOCK': 'bg-slate-200 text-slate-700 ring-slate-300',
 };
 const badge = (s) => `<span class="rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ${BADGE[s]}">${s}</span>`;
+
+// One bin_counts row's own status — independent of the item-level status (which also factors in
+// whether every bin has even been counted yet): pending until both counts are in, then match/mismatch.
+function binEntryStatus(entry) {
+  if (entry.counter_count === null || entry.verifier_count === null) return 'TO COUNT';
+  return entry.counter_count === entry.verifier_count ? 'MATCH' : 'MISMATCH';
+}
+
+// Inline, read-only summary of what's been counted per bin for one item — the web app's view of
+// data that was input from the mobile app, shown directly under its row in the All Items table.
+// Opening Stock only ever reflects Verifier counts that are actually in (pending rows contribute
+// nothing to it — enforced by the SUM trigger, not by anything here), shown here as a totals row
+// under the same Quantity column so it reads as part of the same table, not a separate line.
+function binBreakdownHtml(itemId, physicalStock) {
+  // A blank entry that's been added but not yet touched (no Counter, no Verifier) isn't shown here —
+  // there's nothing counted to summarize yet, so it would just read as a confusing "pending" row.
+  const entries = query(
+    'SELECT * FROM bin_counts WHERE item_id = ? AND NOT (counter_count IS NULL AND verifier_count IS NULL) ORDER BY id',
+    [itemId]);
+  const rows = entries.length
+    ? entries.map((e) => `
+        <tr class="border-t border-slate-100">
+          <td class="px-4 py-1.5 text-slate-700">${esc(e.bin_location || '—')}</td>
+          <td class="px-4 py-1.5 text-right num font-semibold text-slate-900">${e.verifier_count === null ? '—' : fmt(e.verifier_count)}</td>
+          <td class="px-4 py-1.5">${badge(binEntryStatus(e))}</td>
+          <td class="px-4 py-1.5">${e.submitted
+            ? '<span class="rounded-full px-2 py-0.5 text-xs font-semibold ring-1 bg-teal-100 text-teal-700 ring-teal-200">Submitted</span>'
+            : '<span class="rounded-full px-2 py-0.5 text-xs font-semibold ring-1 bg-slate-100 text-slate-600 ring-slate-200">Not submitted</span>'}</td>
+        </tr>`).join('')
+    : `<tr><td colspan="4" class="px-4 py-2 text-sm text-slate-400">No bins counted yet.</td></tr>`;
+  return `
+    <table class="w-full border-t border-slate-100 bg-slate-50 text-sm">
+      <thead>
+        <tr class="text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+          <th class="px-4 pt-2 pb-1 font-semibold">Bin Location</th>
+          <th class="px-4 pt-2 pb-1 text-right font-semibold">Quantity</th>
+          <th class="px-4 pt-2 pb-1 font-semibold">Status</th>
+          <th class="px-4 pt-2 pb-1 font-semibold">Submitted Status</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+      <tfoot>
+        <tr class="border-t border-slate-200 text-sm font-semibold text-slate-800">
+          <td class="px-4 py-2">Opening Stock</td>
+          <td class="px-4 py-2 text-right num">${fmt(physicalStock)}</td>
+          <td></td>
+          <td></td>
+        </tr>
+      </tfoot>
+    </table>`;
+}
 
 function render() {
   const t = totals();
   $('#statTotal').textContent = fmt(t.total);
-  $('#statActive').textContent = fmt(t.active);
+  $('#statBinsToCount').textContent = fmt(t.bins_to_count);
   $('#statPhysical').textContent = fmt(t.physical);
   $('#statToCount').textContent = fmt(t.to_count);
   $('#statMismatch').textContent = fmt(t.mismatch);
@@ -831,11 +1073,11 @@ function render() {
   $('#itemTable').classList.toggle('hidden', !wide);
   $('#itemList').classList.toggle('hidden', wide);
   $('#itemRows').innerHTML = !wide ? '' : rows.map((r) => `
-    <tr data-open="${r.id}" class="cursor-pointer ${r.active ? '' : 'text-slate-400'} hover:bg-slate-50">
+    <tr data-open="${r.id}" class="cursor-pointer ${r.active ? '' : 'text-slate-400'} ${r.id === expandedItemId ? 'bg-slate-50' : 'hover:bg-slate-50'}">
       <td class="px-4 py-2.5 font-medium ${r.active ? 'text-slate-800' : ''}">${esc(r.item_name)}</td>
       <td class="px-4 py-2.5 font-mono text-xs">${esc(r.sku)}</td>
       <td class="px-4 py-2.5 text-xs">${r.item_ref ? esc(r.item_ref) : '<span class="text-slate-300">—</span>'}</td>
-    </tr>`).join('');
+    </tr>${r.id === expandedItemId ? `<tr><td colspan="3" class="p-0">${binBreakdownHtml(r.id, r.physical_stock)}</td></tr>` : ''}`).join('');
   $('#itemList').innerHTML = wide ? '' : rows.map((r) => `
     <li><button type="button" data-open="${r.id}" class="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-slate-100 ${r.active ? '' : 'opacity-50'}">
       <span class="min-w-0 flex-1">
@@ -907,12 +1149,10 @@ $('#confirmOk').addEventListener('click', () => {
 });
 
 // ---------- Add / Edit ----------
+// Item Name and SKU are read-only on a saved item. Counting (Counter/Verifier per bin) happens only
+// through the Item Search card's Bin Counts list, never through this form.
 let editingId = null;
 const form = $('#itemForm');
-
-// Saved item: Item Name and SKU are read-only. With 0 Physical Stock the count goes straight into Physical Stock;
-// with stock, Physical Stock is locked and the two verifiers enter their counts.
-let lockedStock = false;
 
 function suggestions(col) {
   return query(`SELECT DISTINCT ${col} AS v FROM items WHERE ${col} <> '' ORDER BY ${col} COLLATE NOCASE`)
@@ -928,48 +1168,21 @@ function openItemForm(id = null) {
   const r = id ? query('SELECT * FROM items WHERE id = ?', [id])[0] : null;
   if (id && !r) return;
   $('#itemModalTitle').textContent = r ? 'Edit Item' : 'Add Item';
-  // Phone app: Physical Stock is hidden, so a saved item is always counted by the two verifiers.
-  lockedStock = PHONE_APP ? !!r : !!r && r.physical_stock > 0;
   form.item_name.readOnly = form.sku.readOnly = !!r;
-  form.physical_stock.readOnly = lockedStock;
-  $('#physField').classList.toggle('hidden', PHONE_APP);
   $$('#itemForm .req').forEach((s) => s.classList.toggle('hidden', !!r));
-  $('#verifyFields').classList.toggle('hidden', !lockedStock);
-  $('#verifyFields').classList.toggle('grid', lockedStock);
   if (r) {
     form.item_name.value = r.item_name;
     form.sku.value = r.sku;
     form.item_ref.value = r.item_ref;
     form.warehouse.value = r.warehouse;
     form.bin_location.value = r.bin_location;
-    form.physical_stock.value = r.physical_stock;
-    form.verifier1_count.value = r.verifier1_count ?? '';
-    form.verifier2_count.value = r.verifier2_count ?? '';
     form.active.checked = !!r.active;
+  } else {
+    form.warehouse.value = 'HC WH3 BAESA'; // the only warehouse this app tracks today
   }
-  updatePreview();
   openModal('#itemModal');
-  const first = !r ? form.item_name : lockedStock ? form.verifier1_count : form.physical_stock;
-  setTimeout(() => { first.focus(); if (r && !lockedStock) first.select(); }, 50);
-}
-
-function updatePreview() {
-  const p = Number(form.physical_stock.value);
-  const cnt = (i) => (i.value.trim() === '' ? null : Number(i.value));
-  const v1 = lockedStock ? cnt(form.verifier1_count) : null, v2 = lockedStock ? cnt(form.verifier2_count) : null;
-  const ok = (n) => n === null || (Number.isInteger(n) && n >= 0);
-  if (!Number.isInteger(p) || p < 0 || !ok(v1) || !ok(v2)) { $('#itemPreview').textContent = ''; return; }
-  $('#itemPreview').innerHTML = `Count result: ${badge(countStatus(p, v1, v2))}`;
-}
-for (const f of ['physical_stock', 'verifier1_count', 'verifier2_count']) form[f].addEventListener('input', updatePreview);
-
-function parseFormQty(input, label, blank = 0) {
-  const s = input.value.trim();
-  if (s === '') return blank;
-  const n = Number(s);
-  if (!Number.isInteger(n)) throw new Error(`${label} must be a whole number.`);
-  if (n < 0) throw new Error(`${label} cannot be negative.`);
-  return n;
+  const first = form.item_name;
+  setTimeout(() => { first.focus(); if (r) first.select(); }, 50);
 }
 
 form.addEventListener('submit', (e) => {
@@ -982,25 +1195,18 @@ form.addEventListener('submit', (e) => {
     const wh = form.warehouse.value.trim();
     const bin = form.bin_location.value.trim();
     const active = form.active.checked ? 1 : 0;
-    if (editingId && lockedStock) {
-      const v1 = parseFormQty(form.verifier1_count, 'Verifier 1 (Count)', null);
-      const v2 = parseFormQty(form.verifier2_count, 'Verifier 2 (Count)', null);
-      exec('UPDATE items SET item_ref=?, warehouse=?, bin_location=?, verifier1_count=?, verifier2_count=?, active=? WHERE id=?',
-        [ref, wh, bin, v1, v2, active, editingId]);
-      toast(`Updated ${sku}`);
-    } else if (editingId) {
-      const phys = parseFormQty(form.physical_stock, 'Physical Stock QTY');
-      exec('UPDATE items SET item_ref=?, warehouse=?, bin_location=?, physical_stock=?, active=? WHERE id=?',
-        [ref, wh, bin, phys, active, editingId]);
+    if (editingId) {
+      exec('UPDATE items SET item_ref=?, warehouse=?, bin_location=?, active=? WHERE id=?',
+        [ref, wh, bin, active, editingId]);
       toast(`Updated ${sku}`);
     } else {
       if (!name) throw new Error('Item Name is required.');
       if (!sku) throw new Error('SKU is required.');
-      const phys = parseFormQty(form.physical_stock, 'Physical Stock QTY');
       const dup = findSku(sku);
       if (dup) throw new Error(`SKU "${dup.sku}" already exists (${dup.item_name}). SKUs are not case-sensitive.`);
-      exec('INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, physical_stock, active) VALUES (?,?,?,?,?,?,?)',
-        [name, sku, ref, wh, bin, phys, active]);
+      // physical_stock defaults to 0 — Opening Stock Qty is never typed in; it fills in as bins get counted.
+      exec('INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, active) VALUES (?,?,?,?,?,?)',
+        [name, sku, ref, wh, bin, active]);
       toast(`Added ${sku}`);
     }
     persist();
@@ -1120,7 +1326,16 @@ $('#detailModal').addEventListener('keydown', (e) => {
 
 function onOpenClick(e) {
   const t = e.target.closest('[data-open]');
-  if (t) openInSearch(Number(t.dataset.open));
+  if (!t) return;
+  const id = Number(t.dataset.open);
+  // Desktop table: expand/collapse the bin breakdown inline, in place, without leaving All Items.
+  // Phone list: go straight to the Item Search card, where counting actually happens.
+  if (WIDE.matches) {
+    expandedItemId = expandedItemId === id ? null : id;
+    render();
+  } else {
+    openInSearch(id);
+  }
 }
 $('#itemRows').addEventListener('click', onOpenClick);
 $('#itemList').addEventListener('click', onOpenClick);
@@ -1168,7 +1383,7 @@ $('#btnReset').addEventListener('click', () => {
 });
 $$('.stat-card').forEach((c) => c.addEventListener('click', () => {
   const k = c.dataset.card;
-  Object.assign(state, { search: '', active: k === 'active' ? '1' : 'all', status: BADGE[k] ? k : 'all' });
+  Object.assign(state, { search: '', active: 'all', status: BADGE[k] ? k : 'all' });
   syncFilters(); render();
 }));
 
@@ -1207,41 +1422,200 @@ $$('.tab-btn').forEach((b) => b.addEventListener('click', () => showTab(b.datase
 
 // ---------- Item Search Tab Logic ----------
 let currentSearchItemId = null;
-const cardUnlocked = { verifier1_count: false, verifier2_count: false };
+// The current item's candidate bins (by category/zone), used to drive the custom Bin Location
+// suggestion dropdown below — a plain <datalist> was unreliable on the Android WebView (the
+// suggestion list would collapse mid-scroll/tap), so entries get a hand-rolled filtered list instead.
+let currentItemBins = [];
+// A count typed into Counter/Verifier: '' -> null (not entered yet), a bad value -> undefined.
+function parseCount(raw) {
+  const s = String(raw).trim();
+  if (s === '') return null;
+  const n = Number(s.replace(/,/g, ''));
+  return (Number.isInteger(n) && n >= 0) ? n : undefined;
+}
 
-function renderCardVerifier(col, r, containerSelector) {
-  const box = $(containerSelector);
-  if (!box) return;
-  const val = r[col];
-  const isEditing = (val === null || cardUnlocked[col]);
+function binEntryHtml(entry) {
+  // Verifier's count is the final/authoritative quantity for this bin; a disagreeing Counter is flagged.
+  const off = entry.counter_count !== null && entry.verifier_count !== null && entry.counter_count !== entry.verifier_count;
+  const complete = entry.counter_count !== null && entry.verifier_count !== null;
+  const hasBin = (entry.bin_location || '').trim() !== '';
+  const submitted = !!entry.submitted;
+  // Phone app only: each device is logged in as either Counter or Verifier, so it can only type
+  // into its own field — and only the Verifier device can ever tap Submit (set once at login).
+  const counterEditable = !PHONE_APP || ROLE === 'counter';
+  const verifierEditable = !PHONE_APP || ROLE === 'verifier';
+  const canSubmit = complete && hasBin && !submitted && (!PHONE_APP || ROLE === 'verifier');
+  const field = (name, label, flagged, editable) => `
+    <div>
+      <div class="text-xs font-medium text-slate-500">${label}</div>
+      <input data-be-col="${name}" data-be-id="${entry.id}" type="number" inputmode="numeric" min="0" step="1"
+        value="${entry[name] === null ? '' : entry[name]}" placeholder="Count" ${editable ? '' : 'disabled'}
+        class="num mt-1 w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm font-semibold focus:outline-none focus:ring-1 focus:ring-teal-500 ${!editable ? 'bg-slate-100 text-slate-400' : flagged ? 'border-red-300 bg-white text-red-600' : 'border-slate-300 bg-white text-slate-800 focus:border-teal-500'}">
+    </div>`;
+  return `
+    <div class="rounded-xl bg-slate-50 p-2.5 sm:p-3 ring-1 ring-slate-200/60 space-y-2">
+      <div class="flex items-center gap-1.5">
+        <div class="relative w-full min-w-0">
+          <input autocomplete="off" placeholder="Bin Location"
+            data-be-bin="${entry.id}" value="${esc(entry.bin_location)}"
+            class="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+          <div data-be-bin-sugg="${entry.id}" class="hidden fixed z-50 max-h-48 overflow-y-auto rounded-lg border border-slate-300 bg-white py-1 text-sm shadow-lg"></div>
+        </div>
+        <button type="button" data-be-delete="${entry.id}"
+          class="shrink-0 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 active:bg-red-100">✕</button>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        ${field('counter_count', 'Counter', off, counterEditable)}
+        ${field('verifier_count', 'Verifier', false, verifierEditable)}
+      </div>
+      <button type="button" data-be-submit="${entry.id}" data-be-submitted="${submitted ? 1 : 0}" ${canSubmit ? '' : 'disabled'}
+        class="w-full rounded-lg px-3 py-1.5 text-sm font-semibold shadow-sm ${canSubmit ? 'bg-teal-700 text-white hover:bg-teal-800 active:bg-teal-900' : 'bg-slate-200 text-slate-400'}">
+        ${submitted ? 'Submitted' : (PHONE_APP && ROLE === 'counter' ? 'Waiting for Verifier' : 'Submit')}
+      </button>
+    </div>`;
+}
 
-  if (isEditing) {
-    box.innerHTML = `
-      <div class="flex w-full items-center gap-1.5">
-        <input id="${col === 'verifier1_count' ? 'scV1Input' : 'scV2Input'}"
-          data-sc-col="${col}"
-          type="number" inputmode="numeric" min="0" step="1"
-          value="${val === null ? '' : val}"
-          placeholder="Count"
-          class="num w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-base sm:text-sm font-semibold text-slate-800 focus:border-teal-500 focus:outline-none">
-        <button type="button" data-sc-save="${col}"
-          class="shrink-0 rounded-lg bg-teal-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 active:bg-teal-900 shadow-sm">
-          Save
-        </button>
-      </div>`;
+// Tracks whichever entry's suggestion box is currently open, so a page scroll (which would leave a
+// fixed-position box floating over the wrong spot) can close it instead of repositioning it.
+let openBinSuggestEntryId = null;
+
+// Filters currentItemBins by whatever's typed so far and fills in one entry's suggestion dropdown.
+// Capped at 30 matches — these zone lists run 50-90 bins long, and showing all of them in a
+// scrolling box is exactly the kind of long native <datalist> that was hard to navigate on Android.
+// Positioned as `fixed`, computed from the input's own on-screen position, rather than `absolute`
+// inside the card — the card clips overflow for its rounded corners, which was cutting the dropdown
+// off on a bin entry near the bottom (especially on the phone, with less room below the list).
+function renderBinSuggestions(entryId, typed) {
+  const box = $(`[data-be-bin-sugg="${entryId}"]`);
+  const input = $(`[data-be-bin="${entryId}"]`);
+  if (!box || !input) return;
+  const q = typed.trim().toLowerCase();
+  const matches = (q ? currentItemBins.filter((b) => b.toLowerCase().includes(q)) : currentItemBins).slice(0, 30);
+  if (!matches.length) { hideBinSuggestions(entryId); return; }
+  const rect = input.getBoundingClientRect();
+  box.style.left = `${rect.left}px`;
+  box.style.top = `${rect.bottom + 4}px`;
+  box.style.width = `${rect.width}px`;
+  box.innerHTML = matches.map((b) => `
+    <div data-be-pick="${entryId}" data-be-pick-value="${esc(b)}"
+      class="cursor-pointer px-3 py-1.5 text-slate-700 hover:bg-teal-50 active:bg-teal-100">${esc(b)}</div>`).join('');
+  box.classList.remove('hidden');
+  openBinSuggestEntryId = entryId;
+}
+
+function hideBinSuggestions(entryId) {
+  const box = $(`[data-be-bin-sugg="${entryId}"]`);
+  if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+  if (openBinSuggestEntryId === entryId) openBinSuggestEntryId = null;
+}
+// Repositions on scroll instead of hiding — focusing the input can itself trigger an auto-scroll
+// (the browser scrolling the field above the keyboard), which fired a 'scroll' event the instant
+// the dropdown appeared and immediately hid it again, same failure as the earlier 'resize' one.
+// Recomputing its position keeps it correctly anchored through a real user scroll too.
+window.addEventListener('scroll', () => {
+  if (openBinSuggestEntryId === null) return;
+  const input = $(`[data-be-bin="${openBinSuggestEntryId}"]`);
+  if (input) renderBinSuggestions(openBinSuggestEntryId, input.value);
+}, true);
+
+function renderBinEntries(itemId) {
+  if (PHONE_APP) {
+    // The mobile app only shows drafts in progress — once an entry is submitted there, it drops
+    // out of this list (the record isn't deleted; the web app's views still show it either way).
+    // A submitted count still needs to show here, though — otherwise "No bins counted yet" would
+    // wrongly read as no counting having happened at all once every entry is submitted.
+    const drafts = query('SELECT * FROM bin_counts WHERE item_id = ? AND submitted = 0 ORDER BY id', [itemId]);
+    const submitted = query('SELECT COUNT(*) AS n FROM bin_counts WHERE item_id = ? AND submitted = 1', [itemId])[0].n;
+    const note = submitted > 0
+      ? `<p class="text-sm text-slate-500">${submitted} bin${submitted === 1 ? '' : 's'} already submitted.</p>`
+      : '';
+    const draftsHtml = drafts.map(binEntryHtml).join('');
+    $('#scBinEntries').innerHTML = note || draftsHtml ? note + draftsHtml : `<p class="text-sm text-slate-400">No bins counted yet.</p>`;
   } else {
-    const off = val !== r.physical_stock;
-    box.innerHTML = `
-      <div class="flex w-full items-center justify-between">
-        <span class="num text-lg sm:text-xl font-bold ${off ? 'text-red-600' : 'text-slate-800'}">
-          ${fmt(val)}
-        </span>
-        <button type="button" data-sc-edit="${col}"
-          class="shrink-0 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 active:bg-slate-100 shadow-sm">
-          Edit
-        </button>
-      </div>`;
+    const entries = query('SELECT * FROM bin_counts WHERE item_id = ? ORDER BY id', [itemId]);
+    $('#scBinEntries').innerHTML = entries.length
+      ? entries.map(binEntryHtml).join('')
+      : `<p class="text-sm text-slate-400">No bins counted yet.</p>`;
   }
+}
+
+// Live-toggles an entry's Submit button as the user types, ahead of the blur-triggered save that
+// actually persists each field — so Submit doesn't lag a beat behind what's visibly filled in.
+function refreshEntrySubmitState(entryId) {
+  const c = $(`[data-be-col="counter_count"][data-be-id="${entryId}"]`);
+  const v = $(`[data-be-col="verifier_count"][data-be-id="${entryId}"]`);
+  const bin = $(`[data-be-bin="${entryId}"]`);
+  const btn = $(`[data-be-submit="${entryId}"]`);
+  if (!c || !v || !bin || !btn) return;
+  if (btn.dataset.beSubmitted === '1') return; // already submitted — stays disabled regardless of edits
+  if (PHONE_APP && ROLE !== 'verifier') return; // only the Verifier device can ever enable Submit
+  const ok = c.value.trim() !== '' && v.value.trim() !== '' && bin.value.trim() !== '';
+  btn.disabled = !ok;
+  btn.classList.toggle('bg-teal-700', ok);
+  btn.classList.toggle('text-white', ok);
+  btn.classList.toggle('hover:bg-teal-800', ok);
+  btn.classList.toggle('active:bg-teal-900', ok);
+  btn.classList.toggle('bg-slate-200', !ok);
+  btn.classList.toggle('text-slate-400', !ok);
+}
+
+async function saveBinCountField(entryId, field, input) {
+  const v = parseCount(input.value);
+  if (v === undefined) {
+    toast('Count must be a whole number, 0 or more.', 'error');
+    input.focus();
+    return;
+  }
+  exec(`UPDATE bin_counts SET ${field} = ? WHERE id = ?`, [v, entryId]);
+  // Wait for the sync round trip before re-rendering the list — otherwise a newly-added entry's
+  // locally-assigned id could still be showing in the DOM when the server reassigns it, and the
+  // next save against that stale id would silently match nothing.
+  await persist();
+  render();
+  renderBinEntries(currentSearchItemId);
+  refreshSearchCardStatus();
+}
+
+async function saveBinEntryLocation(entryId, input) {
+  exec('UPDATE bin_counts SET bin_location = ? WHERE id = ?', [input.value.trim(), entryId]);
+  await persist();
+  render();
+}
+
+// Both Counter and Verifier are confirmed filled (the Submit button is disabled otherwise) — save
+// them together and mark the entry submitted. A new entry for a different bin only appears when
+// "+ Add new entry" is tapped — Submit itself no longer opens one automatically.
+async function submitBinEntry(entryId) {
+  if (PHONE_APP && ROLE !== 'verifier') return; // defensive — the button should already be disabled
+  const cInput = $(`[data-be-col="counter_count"][data-be-id="${entryId}"]`);
+  const vInput = $(`[data-be-col="verifier_count"][data-be-id="${entryId}"]`);
+  const binInput = $(`[data-be-bin="${entryId}"]`);
+  if (!cInput || !vInput || !binInput) return;
+  const c = parseCount(cInput.value);
+  const v = parseCount(vInput.value);
+  if (c === undefined || v === undefined) {
+    toast('Count must be a whole number, 0 or more.', 'error');
+    return;
+  }
+  if (c === null || v === null) return; // Submit should be disabled in this case; guard just in case
+  const bin = binInput.value.trim();
+  if (bin === '') {
+    toast('Bin Location is required before submitting.', 'error');
+    binInput.focus();
+    return;
+  }
+  exec('UPDATE bin_counts SET bin_location = ?, counter_count = ?, verifier_count = ?, submitted = 1 WHERE id = ?', [bin, c, v, entryId]);
+  await persist();
+  render();
+  renderBinEntries(currentSearchItemId);
+  refreshSearchCardStatus();
+  toast('Bin entry submitted');
+}
+
+function refreshSearchCardStatus() {
+  if (!currentSearchItemId) return;
+  const r = query('SELECT * FROM v_item_check WHERE id = ?', [currentSearchItemId])[0];
+  if (r) $('#scStatus').innerHTML = badge(r.status);
 }
 
 function renderSearchCard(r, setFocus = true) {
@@ -1256,73 +1630,49 @@ function renderSearchCard(r, setFocus = true) {
   $('#scSku').textContent = r.sku;
   $('#scRef').textContent = r.item_ref || '—';
   $('#scWh').textContent = r.warehouse || '—';
-  $('#scBin').textContent = r.bin_location || '—';
+  currentItemBins = binsForCategory(r.category);
+  $('#scPhys').textContent = fmt(r.physical_stock);
 
-  renderCardVerifier('verifier1_count', r, '#scV1Content');
-  renderCardVerifier('verifier2_count', r, '#scV2Content');
+  // Bin Counts list is the same on web and phone now — only Active/Delete stay web-only.
+  $('#scActiveBox').classList.toggle('hidden', PHONE_APP);
+  $('#scFooter').classList.toggle('hidden', PHONE_APP);
+  renderBinEntries(r.id);
 
   $('#scStatus').innerHTML = badge(r.status);
   $('#scActiveText').textContent = r.active ? 'Yes' : 'No';
   $('#scBtnToggleActive').textContent = r.active ? 'Mark inactive' : 'Mark active';
-
-  if (setFocus) {
-    setTimeout(() => {
-      const v1 = $('#scV1Input');
-      const v2 = $('#scV2Input');
-      if (v1) { v1.focus(); v1.select(); }
-      else if (v2) { v2.focus(); v2.select(); }
-    }, 60);
-  }
 }
 
-function saveSearchCardVerifier(col) {
+async function addBinEntry() {
   if (!currentSearchItemId) return;
-  const input = $(col === 'verifier1_count' ? '#scV1Input' : '#scV2Input');
-  if (!input) return;
-  const raw = input.value.trim();
-  let v = null;
-  if (raw !== '') {
-    v = Number(raw.replace(/,/g, ''));
-    if (!Number.isInteger(v) || v < 0) {
-      toast('Count must be a whole number, 0 or more.', 'error');
-      input.focus();
-      return;
-    }
-  }
-  exec(`UPDATE items SET ${col} = ? WHERE id = ?`, [v, currentSearchItemId]);
-  cardUnlocked[col] = false;
-  persist();
+  // Left blank (not pre-filled from the item's home bin) — a new entry is meant for a different
+  // bin, and the datalist dropdown is still right there to pick one.
+  exec('INSERT INTO bin_counts (item_id, bin_location, counter_count, verifier_count, submitted) VALUES (?, ?, NULL, NULL, 0)', [currentSearchItemId, '']);
+  // Wait for the sync round trip so the list re-renders with the server-confirmed id — a save
+  // against a still-local id would silently match nothing once the background sync reassigns it.
+  await persist();
   render();
-  const updated = query('SELECT * FROM v_item_check WHERE id = ?', [currentSearchItemId])[0];
-  if (updated) {
-    renderSearchCard(updated, false);
-    toast(`Saved ${col === 'verifier1_count' ? 'Verifier 1' : 'Verifier 2'}`);
-    if (col === 'verifier1_count') {
-      setTimeout(() => {
-        const v2 = $('#scV2Input');
-        if (v2) { v2.focus(); v2.select(); }
-      }, 50);
-    }
-  }
+  renderBinEntries(currentSearchItemId);
+  refreshSearchCardStatus();
+  setTimeout(() => {
+    const inputs = $$('#scBinEntries [data-be-col="counter_count"]');
+    const last = inputs[inputs.length - 1];
+    if (last) { last.focus(); last.select(); }
+  }, 50);
 }
 
-function unlockSearchCardVerifier(col) {
-  if (!currentSearchItemId) return;
-  cardUnlocked[col] = true;
-  const r = query('SELECT * FROM v_item_check WHERE id = ?', [currentSearchItemId])[0];
-  if (r) {
-    renderSearchCard(r, false);
-    setTimeout(() => {
-      const input = $(col === 'verifier1_count' ? '#scV1Input' : '#scV2Input');
-      if (input) { input.focus(); input.select(); }
-    }, 50);
-  }
+function deleteBinEntry(entryId) {
+  confirmBox('Delete this bin entry?', 'This count entry will be permanently removed.', 'Delete', async () => {
+    exec('DELETE FROM bin_counts WHERE id = ?', [entryId]);
+    await persist();
+    render();
+    renderBinEntries(currentSearchItemId);
+    refreshSearchCardStatus();
+  });
 }
 
 function clearSearch() {
   currentSearchItemId = null;
-  cardUnlocked.verifier1_count = false;
-  cardUnlocked.verifier2_count = false;
   $('#tabSearchInput').value = '';
   $('#btnClearSearch').classList.add('hidden');
   $('#tabSearchMsg').textContent = '';
@@ -1360,30 +1710,30 @@ function doTabSearch() {
   }
   $('#btnClearSearch').classList.remove('hidden');
 
+  // Locks search results to this device's warehouse, same as the All Items list — set once at login.
+  const whFilter = PHONE_APP && LOCKED_WAREHOUSE ? ' AND warehouse = ?' : '';
+  const whParam = PHONE_APP && LOCKED_WAREHOUSE ? [LOCKED_WAREHOUSE] : [];
+
   // Exact SKU match first (barcode scanner)
-  const exact = query('SELECT * FROM v_item_check WHERE UPPER(sku) = UPPER(?)', [q])[0];
+  const exact = query(`SELECT * FROM v_item_check WHERE UPPER(sku) = UPPER(?)${whFilter}`, [q, ...whParam])[0];
   if (exact) {
     $('#tabSearchMsg').textContent = `Showing exact SKU match: ${exact.sku}`;
     $('#tabSearchMsg').className = 'mt-2 text-xs sm:text-sm text-teal-700 font-medium';
-    cardUnlocked.verifier1_count = false;
-    cardUnlocked.verifier2_count = false;
-    renderSearchCard(exact);
+      renderSearchCard(exact);
     return;
   }
 
   // Broader search
   const like = `%${q}%`;
   const rows = query(
-    `SELECT * FROM v_item_check WHERE sku LIKE ? OR item_name LIKE ? OR item_ref LIKE ? OR warehouse LIKE ? OR bin_location LIKE ? ORDER BY item_name COLLATE NOCASE LIMIT 50`,
-    [like, like, like, like, like]
+    `SELECT * FROM v_item_check WHERE (sku LIKE ? OR item_name LIKE ? OR item_ref LIKE ? OR warehouse LIKE ? OR bin_location LIKE ?)${whFilter} ORDER BY item_name COLLATE NOCASE LIMIT 50`,
+    [like, like, like, like, like, ...whParam]
   );
 
   if (rows.length === 1) {
     $('#tabSearchMsg').textContent = `Found: ${rows[0].sku} (${rows[0].item_name})`;
     $('#tabSearchMsg').className = 'mt-2 text-xs sm:text-sm text-teal-700 font-medium';
-    cardUnlocked.verifier1_count = false;
-    cardUnlocked.verifier2_count = false;
-    renderSearchCard(rows[0]);
+      renderSearchCard(rows[0]);
   } else if (rows.length > 1) {
     currentSearchItemId = null;
     $('#searchItemCard').classList.add('hidden');
@@ -1411,8 +1761,6 @@ function openInSearch(id) {
   $('#btnClearSearch').classList.remove('hidden');
   $('#tabSearchMsg').textContent = `Showing: ${r.sku} (${r.item_name})`;
   $('#tabSearchMsg').className = 'mt-2 text-xs sm:text-sm text-teal-700 font-medium';
-  cardUnlocked.verifier1_count = false;
-  cardUnlocked.verifier2_count = false;
   renderSearchCard(r);
 }
 
@@ -1442,26 +1790,94 @@ $('#searchMatchesList').addEventListener('click', (e) => {
   openInSearch(id);
 });
 $('#searchItemCard').addEventListener('click', (e) => {
-  const saveBtn = e.target.closest('[data-sc-save]');
-  if (saveBtn) {
-    saveSearchCardVerifier(saveBtn.dataset.scSave);
+  const beSubmit = e.target.closest('[data-be-submit]');
+  if (beSubmit) {
+    submitBinEntry(Number(beSubmit.dataset.beSubmit));
     return;
   }
-  const editBtn = e.target.closest('[data-sc-edit]');
-  if (editBtn) {
-    unlockSearchCardVerifier(editBtn.dataset.scEdit);
+  const beDelete = e.target.closest('[data-be-delete]');
+  if (beDelete) {
+    deleteBinEntry(Number(beDelete.dataset.beDelete));
     return;
   }
+  // Also shown on 'click', not just 'focusin' — switching here straight from a number-keyboard
+  // field (Counter/Verifier) to this plain-text one makes Android swap IME types, and that
+  // transition can eat/delay the focus event. A tap on the field itself still always fires click.
+  const bin = e.target.closest('[data-be-bin]');
+  if (bin) renderBinSuggestions(Number(bin.dataset.beBin), bin.value);
+});
+// Picking a Bin Location suggestion: the actual select only happens on pointerup, once we know
+// the finger didn't move — deciding on pointerdown alone made swiping to scroll a long bin list
+// instantly "pick" whatever item was under the finger at the start of the swipe. preventDefault
+// on pointerdown still keeps the input focused, so the suggestion box doesn't get hidden by a
+// blur before the gesture finishes.
+let pickStart = null;
+$('#searchItemCard').addEventListener('pointerdown', (e) => {
+  const pick = e.target.closest('[data-be-pick]');
+  if (!pick) return;
+  e.preventDefault();
+  pickStart = { x: e.clientX, y: e.clientY, entryId: Number(pick.dataset.bePick), value: pick.dataset.bePickValue };
+});
+$('#searchItemCard').addEventListener('pointerup', (e) => {
+  if (!pickStart) return;
+  const { x, y, entryId, value } = pickStart;
+  pickStart = null;
+  if (Math.abs(e.clientX - x) > 8 || Math.abs(e.clientY - y) > 8) return; // a scroll, not a tap
+  const input = $(`[data-be-bin="${entryId}"]`);
+  if (!input) return;
+  input.value = value;
+  hideBinSuggestions(entryId);
+  refreshEntrySubmitState(entryId);
+  saveBinEntryLocation(entryId, input);
+});
+$('#searchItemCard').addEventListener('focusin', (e) => {
+  const bin = e.target.closest('[data-be-bin]');
+  if (bin) renderBinSuggestions(Number(bin.dataset.beBin), bin.value);
+});
+$('#searchItemCard').addEventListener('focusout', (e) => {
+  const bin = e.target.closest('[data-be-bin]');
+  if (!bin) return;
+  const entryId = Number(bin.dataset.beBin);
+  // Slight delay so a tap on a suggestion (pointerdown fires first, but focusout can still land
+  // before the pick handler if the browser orders them that way) isn't hidden out from under it.
+  setTimeout(() => hideBinSuggestions(entryId), 150);
+});
+$('#searchItemCard').addEventListener('input', (e) => {
+  const input = e.target.closest('[data-be-col]');
+  if (input) { refreshEntrySubmitState(Number(input.dataset.beId)); return; }
+  const bin = e.target.closest('[data-be-bin]');
+  if (bin) { refreshEntrySubmitState(Number(bin.dataset.beBin)); renderBinSuggestions(Number(bin.dataset.beBin), bin.value); }
+});
+$('#searchItemCard').addEventListener('change', (e) => {
+  const beBin = e.target.closest('[data-be-bin]');
+  if (beBin) { saveBinEntryLocation(Number(beBin.dataset.beBin), beBin); return; }
+  const beCol = e.target.closest('[data-be-col]');
+  if (beCol) saveBinCountField(Number(beCol.dataset.beId), beCol.dataset.beCol, beCol);
 });
 $('#searchItemCard').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
-    const input = e.target.closest('[data-sc-col]');
+    const input = e.target.closest('[data-be-col]');
     if (input) {
       e.preventDefault();
-      saveSearchCardVerifier(input.dataset.scCol);
+      const entryId = Number(input.dataset.beId);
+      if (input.dataset.beCol === 'counter_count') {
+        saveBinCountField(entryId, 'counter_count', input);
+        const v = $(`[data-be-col="verifier_count"][data-be-id="${entryId}"]`);
+        if (v) { v.focus(); v.select(); }
+      } else {
+        // submitBinEntry reads both inputs' live values itself, so it doesn't need to wait on the
+        // Counter field's own (possibly still in-flight) save to have landed first.
+        const btn = $(`[data-be-submit="${entryId}"]`);
+        if (btn && !btn.disabled) submitBinEntry(entryId);
+        else saveBinCountField(entryId, 'verifier_count', input);
+      }
+      return;
     }
+    const binInput = e.target.closest('[data-be-bin]');
+    if (binInput) binInput.blur();
   }
 });
+$('#scBtnAddBin').addEventListener('click', addBinEntry);
 $('#scBtnToggleActive').addEventListener('click', () => {
   if (!currentSearchItemId) return;
   exec('UPDATE items SET active = 1 - active WHERE id = ?', [currentSearchItemId]);
@@ -1486,18 +1902,58 @@ $('#scBtnDelete').addEventListener('click', () => {
 
 // ---------- Export ----------
 function exportRows() {
-  return query(`SELECT item_name, sku, item_ref, warehouse, bin_location, physical_stock, verifier1_count, verifier2_count, active, status
+  return query(`SELECT item_name, sku, item_ref, warehouse, bin_location, physical_stock, active, status
                 FROM v_item_check ORDER BY item_name COLLATE NOCASE, sku`);
 }
 // "Count Result" is for reading only; Import ignores it.
 function itemsSheet(rows, boolActive) {
   const aoa = [[...HEADERS, 'Count Result'], ...rows.map((r) => [r.item_name, r.sku, r.item_ref, r.warehouse, r.bin_location,
-    r.physical_stock, r.verifier1_count ?? '', r.verifier2_count ?? '',
+    r.physical_stock,
     boolActive ? !!r.active : (r.active ? 'TRUE' : 'FALSE'), r.status])];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = COL_WIDTHS;
   return ws;
 }
+// Zoho's own "Opening Balance" bulk-import template (bin-tracked items): one row per bin, Opening
+// Stock repeats the item's total on every one of its rows, Bin Quantity is that bin's own share.
+// Matched in Zoho by SKU, so Item Name/SKU must already exist there — this only sets the quantity.
+const ZOHO_OB_HEADERS = ['Item Name', 'SKU', 'Opening Stock', 'Opening Stock Value', 'TrackSerialNumber',
+  'Track Batches', 'Enable Bin Tracking', 'Location Name', 'Batch Reference#', 'Manufacturer Batch#',
+  'Manufactured Date', 'Expiry Date', 'Quantity In', 'Bin Name', 'Bin Quantity', 'Serial Numbers'];
+function zohoOpeningBalanceRows() {
+  return query(`SELECT i.item_name, i.sku, i.warehouse, i.physical_stock, bc.bin_location, bc.verifier_count
+                FROM bin_counts bc JOIN items i ON i.id = bc.item_id
+                WHERE bc.submitted = 1
+                ORDER BY i.item_name COLLATE NOCASE, i.sku, bc.bin_location`);
+}
+function exportZohoOpeningBalance() {
+  const rows = zohoOpeningBalanceRows();
+  if (!rows.length) { toast('No submitted bin counts to export yet.', 'error'); return; }
+  // Opening Stock Value is left blank — we don't track unit cost, so Zoho fills it in from the
+  // item's own Purchase Price during import.
+  const aoa = [ZOHO_OB_HEADERS, ...rows.map((r) => [r.item_name, r.sku, r.physical_stock, '', 'FALSE',
+    'FALSE', 'TRUE', r.warehouse, '', '', '', '', '', r.bin_location, r.verifier_count, ''])];
+  const csv = XLSX.utils.sheet_to_csv(XLSX.utils.aoa_to_sheet(aoa));
+  download(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), `Zoho_OpeningBalance_${today()}.csv`);
+  toast(`Exported ${fmt(rows.length)} bin rows for Zoho`);
+}
+function openZohoPreview() {
+  const rows = zohoOpeningBalanceRows();
+  if (!rows.length) { toast('No submitted bin counts to export yet.', 'error'); return; }
+  const itemCount = new Set(rows.map((r) => r.sku)).size;
+  $('#zohoPreviewSummary').textContent = `${fmt(itemCount)} item${itemCount === 1 ? '' : 's'}, ${fmt(rows.length)} bin row${rows.length === 1 ? '' : 's'}`;
+  $('#zohoPreviewBody').innerHTML = rows.map((r) => `
+    <tr class="border-b border-slate-100">
+      <td class="px-3 py-1.5">${esc(r.item_name)}</td>
+      <td class="px-3 py-1.5">${esc(r.sku)}</td>
+      <td class="px-3 py-1.5 text-right">${fmt(r.physical_stock)}</td>
+      <td class="px-3 py-1.5">${esc(r.warehouse)}</td>
+      <td class="px-3 py-1.5">${esc(r.bin_location)}</td>
+      <td class="px-3 py-1.5 text-right">${fmt(r.verifier_count)}</td>
+    </tr>`).join('');
+  openModal('#zohoPreviewModal');
+}
+$('#zohoPreviewDownload').addEventListener('click', () => { exportZohoOpeningBalance(); closeModal('#zohoPreviewModal'); });
 function exportAs(kind) {
   $('#exportMenu').classList.add('hidden');
   const name = `ItemChecker_${today()}`;
@@ -1506,6 +1962,7 @@ function exportAs(kind) {
     toast('SQLite backup downloaded');
     return;
   }
+  if (kind === 'zoho') { openZohoPreview(); return; }
   const rows = exportRows();
   if (kind === 'xlsx') {
     const wb = XLSX.utils.book_new();
@@ -1529,9 +1986,7 @@ const HEADER_ALIASES = {
   item_ref: ['itemref', 'cfitemref', 'itemreference', 'reference', 'ref', 'refno', 'referenceno', 'referencenumber'],
   // Zoho Inventory: CF.Loc is used before Bin Name, which Zoho leaves blank unless bin tracking is on.
   bin_location: ['binlocation', 'cfloc', 'loc', 'location', 'binname', 'bin'],
-  physical_stock: ['physicalstockqty', 'physicalstock', 'physicalqty', 'physical', 'stockonhand', 'onhand', 'qtyonhand'],
-  verifier1_count: ['verifier1count', 'verifier1'],
-  verifier2_count: ['verifier2count', 'verifier2'],
+  category: ['categoryname', 'category'],
   active: ['active', 'isactive', 'status'],
 };
 const normHeader = (h) => String(h ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -1546,12 +2001,6 @@ function mapHeaders(row) {
     }
   }
   return map;
-}
-function parseQty(v) {
-  const s = String(v ?? '').trim().replace(/[,\s]/g, '');
-  if (s === '') return 0;
-  if (!/^-?\d+(\.0+)?$/.test(s)) return NaN;
-  return parseInt(s, 10);
 }
 function parseActive(v) {
   const s = String(v ?? '').trim().toLowerCase();
@@ -1583,10 +2032,9 @@ function importItems(rows) {
   if (headerIdx < 0) throw new Error('Could not find the header row. The file needs at least the columns "Item Name" and "SKU".');
 
   const get = (row, f) => (map[f] === undefined ? '' : row[map[f]]);
-  // Files without an ItemRef, Warehouse, Bin Location or Verifier column leave the saved values alone.
-  const setRef = ['item_ref', 'warehouse', 'bin_location', 'verifier1_count', 'verifier2_count']
+  // Files without an ItemRef, Warehouse, Bin Location or Category column leave the saved values alone.
+  const setRef = ['item_ref', 'warehouse', 'bin_location', 'category']
     .filter((c) => map[c] !== undefined).map((c) => `${c} = excluded.${c}, `).join('');
-  const count = (row, f) => (String(get(row, f) ?? '').trim() === '' ? null : parseQty(get(row, f)));
   let added = 0, updated = 0;
   const skipped = [];
   db.exec('BEGIN');
@@ -1596,26 +2044,21 @@ function importItems(rows) {
       if (!row || row.every((c) => String(c ?? '').trim() === '')) continue;
       const name = String(get(row, 'item_name')).trim();
       const sku = String(get(row, 'sku')).trim();
-      const phys = parseQty(get(row, 'physical_stock'));
-      const v1 = count(row, 'verifier1_count'), v2 = count(row, 'verifier2_count');
       const active = parseActive(get(row, 'active'));
       let why = null;
       if (!name) why = 'Item Name is required';
       else if (!sku) why = 'SKU is required';
-      else if (Number.isNaN(phys)) why = `Physical Stock QTY "${get(row, 'physical_stock')}" is not a whole number`;
-      else if (phys < 0) why = 'Physical Stock QTY cannot be negative';
-      else if (Number.isNaN(v1) || v1 < 0) why = `Verifier 1 Count "${get(row, 'verifier1_count')}" is not a whole number, 0 or more`;
-      else if (Number.isNaN(v2) || v2 < 0) why = `Verifier 2 Count "${get(row, 'verifier2_count')}" is not a whole number, 0 or more`;
       else if (active === null) why = `Active "${get(row, 'active')}" is not TRUE/FALSE, YES/NO, 1/0 or Active`;
       if (why) { skipped.push({ rowNo, sku, why }); continue; }
 
       const exists = !!findSku(sku);
       const text = (f) => String(get(row, f)).trim();
-      exec(`INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, physical_stock, verifier1_count, verifier2_count, active)
-            VALUES (?,?,?,?,?,?,?,?,?)
+      // physical_stock is never imported — it's always derived from counted bin entries (see SCHEMA triggers).
+      exec(`INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, category, active)
+            VALUES (?,?,?,?,?,?,?)
             ON CONFLICT(sku) DO UPDATE SET item_name = excluded.item_name, ${setRef}
-              physical_stock = excluded.physical_stock, active = excluded.active`,
-        [name, sku, text('item_ref'), text('warehouse'), text('bin_location'), phys, v1, v2, active]);
+              active = excluded.active`,
+        [name, sku, text('item_ref'), text('warehouse'), text('bin_location'), text('category'), active]);
       exists ? updated++ : added++;
     }
     db.exec('COMMIT');
@@ -1695,7 +2138,7 @@ $('#btnDoImport').addEventListener('click', async () => {
 
 $('#btnTemplate').addEventListener('click', () => {
   const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet([HEADERS]);
+  const ws = XLSX.utils.aoa_to_sheet([IMPORT_HEADERS]);
   ws['!cols'] = COL_WIDTHS;
   XLSX.utils.book_append_sheet(wb, ws, 'Items');
   const help = XLSX.utils.aoa_to_sheet([
@@ -1704,15 +2147,14 @@ $('#btnTemplate').addEventListener('click', () => {
     ['SKU must be unique. It is not case-sensitive (HC-001 = hc-001). An existing SKU is updated on import.'],
     ['ItemRef is optional. If the file has no ItemRef column, existing ItemRefs are kept.'],
     ['Warehouse and Bin Location are optional. If the file has no such column, the saved values are kept.'],
-    ['Physical Stock QTY: whole number, 0 or more. Blank = 0. Commas are fine (1,200).'],
-    ['Verifier 1 Count and Verifier 2 Count: optional whole numbers. Blank = not counted yet. No such column = saved counts are kept.'],
     ['Active: TRUE/FALSE, YES/NO, 1/0, or Active/Inactive. Blank = TRUE.'],
+    ['Opening Stock Qty and Counter/Verifier bin counts are never imported — Opening Stock Qty fills in on its own as bins get counted in the Item Search tab.'],
     [],
     ['Example'],
-    HEADERS,
-    ['Nordic Dining Chair', 'HC-CHR-001', 'REF-1001', 'WH1 BANAWE', 'A-01', 120, 120, 120, 'TRUE'],
-    ['Oak Coffee Table', 'HC-TBL-014', 'REF-1002', 'WH1 BANAWE', 'A-02', 15, '', '', 'TRUE'],
-    ['Rattan Floor Lamp', 'HC-LMP-077', '', '', '', 0, '', '', 'FALSE'],
+    IMPORT_HEADERS,
+    ['Nordic Dining Chair', 'HC-CHR-001', 'REF-1001', 'WH1 BANAWE', 'A-01', 'TRUE'],
+    ['Oak Coffee Table', 'HC-TBL-014', 'REF-1002', 'WH1 BANAWE', 'A-02', 'TRUE'],
+    ['Rattan Floor Lamp', 'HC-LMP-077', '', '', '', 'FALSE'],
   ]);
   help['!cols'] = COL_WIDTHS;
   XLSX.utils.book_append_sheet(wb, help, 'Instructions');
@@ -1809,24 +2251,29 @@ async function init() {
     return;
   }
   if (ONLINE) {
-    let session;
-    try {
-      sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-      session = (await sb.auth.getSession()).data.session;
-    } catch (ex) {
-      $('#loadingText').innerHTML = `<b class="text-red-600">Could not connect to the online database.</b><br>${esc(ex.message)}`;
-      $('#loading').querySelector('.animate-spin').remove();
-      return;
+    let code = lsGet(LS_ACCESS_CODE);
+    let role = PHONE_APP ? lsGet(LS_ROLE) : null;
+    let warehouse = PHONE_APP ? lsGet(LS_WAREHOUSE) : null;
+    if (!code || (PHONE_APP && (!role || !warehouse))) {
+      ({ code, role, warehouse } = await promptForAccessCode());
     }
-    if (!session) session = await waitForLogin();
+    lsSet(LS_ACCESS_CODE, code);
+    if (PHONE_APP) { lsSet(LS_ROLE, role); lsSet(LS_WAREHOUSE, warehouse); }
+    ROLE = role;
+    LOCKED_WAREHOUSE = warehouse;
+    if (PHONE_APP) {
+      const pill = $('#roleWarehousePill');
+      pill.textContent = `${ROLE === 'verifier' ? 'Verifier' : 'Counter'} · ${LOCKED_WAREHOUSE}`;
+      pill.classList.remove('hidden');
+    }
     try {
       await pull();
     } catch (ex) {
+      if (ex.message === 'UNAUTHORIZED') return; // apiFetch is already reloading the page
       $('#loadingText').innerHTML = `<b class="text-red-600">Could not load the item list.</b><br>${esc(ex.message)}<br>Check the internet connection and reload the page.`;
       $('#loading').querySelector('.animate-spin').remove();
       return;
     }
-    sync.email = session.user.email;
     setSyncPill('online');
     $('#btnSignOut').classList.remove('hidden');
     setInterval(pollRemote, 4000);

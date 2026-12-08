@@ -2,6 +2,31 @@
 
 Changes to Item Checker, newest first.
 
+## 2026-12-08: Multiple bins per item, role-based phone login, and Zoho Opening Balance export
+
+- **An item can now be counted across several bins.** Instead of one Counter/Verifier count per
+  item, add as many **bin count entries** as needed (Desktop & web/phone), each with its own bin
+  location and its own Counter and Verifier count. Opening Stock Qty is no longer typed in by
+  hand — it's the sum of every bin's Verifier count, recalculated automatically the moment a count
+  is submitted.
+  - Each bin entry shows **MATCH** or **MISMATCH** on its own (Counter vs. Verifier for that bin);
+    the item overall is **TO COUNT** until every added bin has both counts in, then **MATCH** or
+    **MISMATCH** against the total.
+  - "Verifier 1"/"Verifier 2" are renamed **Counter** and **Verifier** — the Verifier's count is
+    always the final, authoritative number for that bin.
+  - Add, edit, and delete bin entries from the same Item Search card on both the web app and the
+    phone app — no separate screen.
+- **Role-based phone login:** signing in on the phone app now also asks for a **role** (Counter or
+  Verifier) and a **warehouse**, set once per device. A Counter device can only type into the
+  Counter field; only a Verifier device can tap Submit. The item lists and search are locked to
+  that device's chosen warehouse for the rest of the session.
+- **Zoho Opening Balance export:** a new "Zoho Opening Balance (.csv)" option in the Export menu
+  builds a CSV in Zoho Inventory's own bulk-import format for Opening Stock — one row per submitted
+  bin, matched by SKU, with Opening Stock repeated across an item's bins and each row's own Bin
+  Quantity. A preview table shows the exact rows before downloading.
+- **Android:** cleartext (plain HTTP) traffic is now allowed in the app manifest, needed to reach a
+  local test server during development.
+
 ## 2026-10-06: Phone resolution adaptation & Item Search workflow (Desktop & APK)
 
 - **Phone resolution responsiveness:**

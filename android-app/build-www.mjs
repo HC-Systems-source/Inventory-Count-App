@@ -35,7 +35,6 @@ const swap = (from, to) => {
 swap('<script src="https://cdn.tailwindcss.com"></script>', '<script src="lib/tailwind.js"></script>');
 swap('<script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>', '<script src="lib/sql-wasm.js"></script>');
 swap('<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>', '<script src="lib/xlsx.full.min.js"></script>');
-swap('<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>\n', '');
 swap("const SQLJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/';", "const SQLJS_CDN = 'lib/';");
 // This build IS the phone app, whether or not the Capacitor bridge has loaded yet.
 swap('const PHONE_APP = !!window.Capacitor;', 'const PHONE_APP = true;');
