@@ -50,16 +50,18 @@ create trigger bin_counts_touch_updated_at before update on bin_counts
   for each row execute function items_touch_updated_at();
 
 -- Opening Stock Qty (items.physical_stock) is never set directly by a client — it is the sum of
--- Verifier counts from bins that have actually been submitted (a draft with both counts filled in
--- doesn't count until "Submit" is tapped). This keeps that sum correct here on the server even when
--- two devices edit the same item's bin counts concurrently, which a client-side-only copy of this
--- logic could get wrong before its next pull.
+-- Verifier counts from bins that have actually been submitted AND agree with the Counter (a draft
+-- with both counts filled in doesn't count until "Submit" is tapped, and a submitted bin still under
+-- MISMATCH is held out of the total too, so a disagreement never inflates Opening Stock until it's
+-- resolved). This keeps that sum correct here on the server even when two devices edit the same
+-- item's bin counts concurrently, which a client-side-only copy of this logic could get wrong before
+-- its next pull.
 create or replace function bin_counts_sync_physical_stock() returns trigger
 language plpgsql as $$
 begin
   update items set physical_stock = (
     select coalesce(sum(verifier_count), 0) from bin_counts
-    where item_id = coalesce(new.item_id, old.item_id) and submitted = 1
+    where item_id = coalesce(new.item_id, old.item_id) and submitted = 1 and counter_count = verifier_count
   ) where id = coalesce(new.item_id, old.item_id);
   return null;
 end $$;

@@ -530,27 +530,31 @@ BEGIN
   UPDATE bin_counts SET updated_at = datetime('now','localtime') WHERE id = OLD.id;
 END;
 -- Opening Stock Qty is never typed in by hand: it is the sum of Verifier counts from bins that have
--- actually been submitted — a draft entry (even one with both Counter and Verifier filled in) does
--- not count until "Submit" is tapped, so it doesn't inflate Opening Stock before it's confirmed final.
+-- actually been submitted AND agree with the Counter — a draft entry (even one with both Counter
+-- and Verifier filled in) does not count until "Submit" is tapped, and a submitted bin still under
+-- MISMATCH is held out of the total too, so a disagreement never inflates Opening Stock until its
+-- counts are corrected to match (editing a submitted entry's fields in place is enough — no need to
+-- un-submit it first).
 CREATE TRIGGER IF NOT EXISTS trg_bin_counts_stock_ins AFTER INSERT ON bin_counts
 BEGIN
-  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = NEW.item_id AND submitted = 1)
+  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = NEW.item_id AND submitted = 1 AND counter_count = verifier_count)
   WHERE id = NEW.item_id;
 END;
 CREATE TRIGGER IF NOT EXISTS trg_bin_counts_stock_upd AFTER UPDATE ON bin_counts
 BEGIN
-  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = NEW.item_id AND submitted = 1)
+  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = NEW.item_id AND submitted = 1 AND counter_count = verifier_count)
   WHERE id = NEW.item_id;
 END;
 CREATE TRIGGER IF NOT EXISTS trg_bin_counts_stock_del AFTER DELETE ON bin_counts
 BEGIN
-  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = OLD.item_id AND submitted = 1)
+  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = OLD.item_id AND submitted = 1 AND counter_count = verifier_count)
   WHERE id = OLD.item_id;
 END;`;
 // An item can be counted across several bins (bin_counts, one row per bin). Counter and Verifier
 // count each bin independently; the Verifier's count is the final/authoritative quantity for that
 // bin. physical_stock (Opening Stock Qty) is never set by hand — triggers above keep it equal to
-// the sum of all bins' Verifier counts, ready to upload as the item's opening stock in Zoho later.
+// the sum of submitted, matching bins' Verifier counts, ready to upload as the item's opening stock
+// in Zoho later. A submitted bin still in MISMATCH holds its quantity out until it's fixed.
 const VIEW = `
 CREATE VIEW v_item_check AS
 SELECT i.id, i.item_name, i.sku, i.item_ref, i.warehouse, i.bin_location, i.category, i.physical_stock, i.active,
@@ -566,9 +570,11 @@ FROM items i
 LEFT JOIN (
   -- A brand-new blank entry (from "+ Add new entry", not yet touched) doesn't count as work still
   -- pending — only a row with at least one of its two counts filled in represents real progress.
+  -- An entry is only "done" once BOTH Counter and Verifier are in — a lone Verifier count (Counter
+  -- still blank) must stay TO COUNT, not fall straight to MATCH with nothing to compare it against.
   SELECT item_id,
          COUNT(*) AS entry_count,
-         SUM(CASE WHEN verifier_count IS NULL THEN 1 ELSE 0 END) AS pending_count,
+         SUM(CASE WHEN counter_count IS NULL OR verifier_count IS NULL THEN 1 ELSE 0 END) AS pending_count,
          SUM(COALESCE(verifier_count, 0)) AS counted_total,
          SUM(CASE WHEN counter_count IS NOT NULL AND verifier_count IS NOT NULL
                     AND counter_count <> verifier_count THEN 1 ELSE 0 END) AS mismatched_count
@@ -1520,17 +1526,28 @@ window.addEventListener('scroll', () => {
 
 function renderBinEntries(itemId) {
   if (PHONE_APP) {
-    // The mobile app only shows drafts in progress — once an entry is submitted there, it drops
-    // out of this list (the record isn't deleted; the web app's views still show it either way).
-    // A submitted count still needs to show here, though — otherwise "No bins counted yet" would
-    // wrongly read as no counting having happened at all once every entry is submitted.
+    // The mobile app only shows drafts in progress, plus any submitted entry still under MISMATCH —
+    // shown as the exact same full entry card as a draft (bin, Counter in red, Verifier, disabled
+    // "Submitted" button), same as the web app always shows it, so a phone-only user can see *why*
+    // it's mismatched and fix it right there (fields stay editable per role even once submitted).
+    // A submitted MATCH entry drops out of this list entirely (the record isn't deleted; the web
+    // app's views still show it either way) and is only counted in the note below.
     const drafts = query('SELECT * FROM bin_counts WHERE item_id = ? AND submitted = 0 ORDER BY id', [itemId]);
-    const submitted = query('SELECT COUNT(*) AS n FROM bin_counts WHERE item_id = ? AND submitted = 1', [itemId])[0].n;
-    const note = submitted > 0
-      ? `<p class="text-sm text-slate-500">${submitted} bin${submitted === 1 ? '' : 's'} already submitted.</p>`
+    const mismatched = query(
+      `SELECT * FROM bin_counts WHERE item_id = ? AND submitted = 1
+       AND counter_count IS NOT NULL AND verifier_count IS NOT NULL AND counter_count <> verifier_count
+       ORDER BY id`, [itemId]);
+    const matched = query(
+      `SELECT COUNT(*) AS n FROM bin_counts WHERE item_id = ? AND submitted = 1
+       AND counter_count IS NOT NULL AND verifier_count IS NOT NULL AND counter_count = verifier_count`,
+      [itemId])[0].n;
+    const note = matched > 0
+      ? `<p class="text-sm text-slate-500">${matched} bin${matched === 1 ? '' : 's'} already submitted.</p>`
       : '';
+    const mismatchHtml = mismatched.map(binEntryHtml).join('');
     const draftsHtml = drafts.map(binEntryHtml).join('');
-    $('#scBinEntries').innerHTML = note || draftsHtml ? note + draftsHtml : `<p class="text-sm text-slate-400">No bins counted yet.</p>`;
+    const combined = note + mismatchHtml + draftsHtml;
+    $('#scBinEntries').innerHTML = combined ? combined : `<p class="text-sm text-slate-400">No bins counted yet.</p>`;
   } else {
     const entries = query('SELECT * FROM bin_counts WHERE item_id = ? ORDER BY id', [itemId]);
     $('#scBinEntries').innerHTML = entries.length
@@ -2237,6 +2254,9 @@ async function init() {
     $('#statMismatchTile').classList.remove('col-span-2');
     $('#dPhysTile').classList.add('hidden');
     $('#dCounts').classList.replace('grid-cols-3', 'grid-cols-2');
+    // Counting devices never need to import/export a catalog file.
+    $('#btnImport').classList.add('hidden');
+    $('#btnExport').parentElement.classList.add('hidden');
   }
   if (typeof initSqlJs === 'undefined' || typeof XLSX === 'undefined') {
     $('#loadingText').innerHTML = '<b class="text-red-600">Could not load the app libraries.</b><br>Check your internet connection and reload the page.';
