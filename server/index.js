@@ -5,7 +5,7 @@ import { pool } from './db.js';
 
 const PORT = process.env.PORT || 3000;
 const ACCESS_CODE = process.env.ACCESS_CODE;
-const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active'];
+const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source'];
 // physical_stock is excluded here — it's never written by a client, only computed server-side by
 // the bin_counts_sync_physical_stock trigger (see schema.sql), so a stale client copy can never
 // clobber it.

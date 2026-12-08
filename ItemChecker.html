@@ -194,10 +194,10 @@
         <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Total Items</div>
         <div id="statTotal" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
       </button>
-      <div id="statBinsToCountTile" class="rounded-xl bg-white p-3 sm:p-4 shadow-sm ring-1 ring-slate-200">
+      <button data-card="TO COUNT" id="statBinsToCountTile" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-amber-400">
         <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Bins to count</div>
         <div id="statBinsToCount" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
-      </div>
+      </button>
       <div id="statPhysicalTile" class="hidden rounded-xl bg-white p-3 sm:p-4 shadow-sm ring-1 ring-slate-200">
         <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Opening Stock Qty</div>
         <div id="statPhysical" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
@@ -209,6 +209,10 @@
       <button data-card="MISMATCH" id="statMismatchTile" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-red-400">
         <div class="text-xs font-medium uppercase tracking-wide text-red-600">Mismatch</div>
         <div id="statMismatch" class="num mt-1 text-xl font-bold sm:text-2xl text-red-600">0</div>
+      </button>
+      <button data-source="manual" id="statManualTile" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-teal-400">
+        <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Manual items</div>
+        <div id="statManual" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
       </button>
     </div>
 
@@ -505,6 +509,8 @@ CREATE TABLE IF NOT EXISTS items (
   category        TEXT    NOT NULL DEFAULT '',
   physical_stock  INTEGER NOT NULL DEFAULT 0 CHECK (physical_stock  >= 0),
   active          INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
+  -- 'import' (Zoho/CSV import) or 'manual' (typed in via "+ Add Item") — drives the "Manual items" stat tile.
+  source          TEXT    NOT NULL DEFAULT 'import' CHECK (source IN ('import','manual')),
   created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
@@ -557,7 +563,7 @@ END;`;
 // in Zoho later. A submitted bin still in MISMATCH holds its quantity out until it's fixed.
 const VIEW = `
 CREATE VIEW v_item_check AS
-SELECT i.id, i.item_name, i.sku, i.item_ref, i.warehouse, i.bin_location, i.category, i.physical_stock, i.active,
+SELECT i.id, i.item_name, i.sku, i.item_ref, i.warehouse, i.bin_location, i.category, i.physical_stock, i.active, i.source,
        COALESCE(bc.entry_count, 0) AS entry_count,
        COALESCE(bc.pending_count, 0) AS pending_count,
        COALESCE(bc.counted_total, 0) AS counted_total,
@@ -655,9 +661,9 @@ let SQL, db;
 // snapshot/bcSnapshot: id -> FIELDS/BC_FIELDS values as last loaded from the server; local edits are diffed against them.
 const sync = { snapshot: new Map(), bcSnapshot: new Map(), version: null, dirty: false, online: true };
 let syncInFlight = null; // the one sync run currently in progress, if any — see ensureSynced()
-const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active'];
+const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source'];
 const BC_FIELDS = ['item_id', 'bin_location', 'counter_count', 'verifier_count', 'submitted'];
-const state = { search: '', active: 'all', status: 'all', sortCol: 'item_name', sortDir: 'asc' };
+const state = { search: '', active: 'all', status: 'all', source: 'all', sortCol: 'item_name', sortDir: 'asc' };
 // Desktop "All Items" table: the item row currently expanded inline to show its bin breakdown
 // (summarizing what's been counted on the mobile app), or null if none is expanded.
 let expandedItemId = null;
@@ -758,6 +764,9 @@ function ensureSchema(d) {
   for (const c of ['item_ref', 'warehouse', 'bin_location']) {
     if (!cols.includes(c)) d.exec(`ALTER TABLE items ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
   }
+  if (!cols.includes('source')) {
+    d.exec(`ALTER TABLE items ADD COLUMN source TEXT NOT NULL DEFAULT 'import' CHECK (source IN ('import','manual'))`);
+  }
   const bcCols = d.exec('PRAGMA table_info(bin_counts)')[0].values.map((c) => c[1]);
   if (!bcCols.includes('submitted')) d.exec('ALTER TABLE bin_counts ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0');
   d.exec('DROP VIEW IF EXISTS v_item_check;' + VIEW);
@@ -803,7 +812,11 @@ async function fetchVersion() {
   return version;
 }
 async function fetchItems() {
-  return apiFetch('/api/items');
+  const rows = await apiFetch('/api/items');
+  // Falls back to 'import' if the server hasn't picked up the source column yet (pre-restart) —
+  // keeps old and new clients talking to the same server from breaking each other's pull/load.
+  for (const r of rows) r.source ??= 'import';
+  return rows;
 }
 async function fetchBinCounts() {
   const rows = await apiFetch('/api/bin_counts');
@@ -982,6 +995,7 @@ function listItems() {
   }
   if (state.active !== 'all') { where.push('active = ?'); p.push(Number(state.active)); }
   if (state.status !== 'all') { where.push('status = ?'); p.push(state.status); }
+  if (state.source !== 'all') { where.push('source = ?'); p.push(state.source); }
   const cols = ['item_name', 'sku', 'item_ref'];
   const col = cols.includes(state.sortCol) ? state.sortCol : 'item_name';
   const dir = state.sortDir === 'desc' ? 'DESC' : 'ASC';
@@ -995,7 +1009,8 @@ function totals() {
   const t = query(`SELECT COUNT(*) AS total,
                        COALESCE(SUM(physical_stock), 0) AS physical,
                        COALESCE(SUM(status = 'TO COUNT'), 0) AS to_count,
-                       COALESCE(SUM(status = 'MISMATCH'), 0) AS mismatch
+                       COALESCE(SUM(status = 'MISMATCH'), 0) AS mismatch,
+                       COALESCE(SUM(source = 'manual'), 0) AS manual
                 FROM v_item_check`)[0];
   // Bin locations still missing a Counter or Verifier count — the mobile app's own per-bin status.
   const bins = query(`SELECT COUNT(*) AS n FROM bin_counts WHERE counter_count IS NULL OR verifier_count IS NULL`)[0];
@@ -1071,6 +1086,7 @@ function render() {
   $('#statPhysical').textContent = fmt(t.physical);
   $('#statToCount').textContent = fmt(t.to_count);
   $('#statMismatch').textContent = fmt(t.mismatch);
+  $('#statManual').textContent = fmt(t.manual);
 
   const rows = listItems();
   $('#rowCount').textContent = `Showing ${fmt(rows.length)} of ${fmt(t.total)}`;
@@ -1211,7 +1227,8 @@ form.addEventListener('submit', (e) => {
       const dup = findSku(sku);
       if (dup) throw new Error(`SKU "${dup.sku}" already exists (${dup.item_name}). SKUs are not case-sensitive.`);
       // physical_stock defaults to 0 — Opening Stock Qty is never typed in; it fills in as bins get counted.
-      exec('INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, active) VALUES (?,?,?,?,?,?)',
+      // source='manual' marks it as typed in here (the + Add Item form), not from a Zoho/CSV import.
+      exec("INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, active, source) VALUES (?,?,?,?,?,?,'manual')",
         [name, sku, ref, wh, bin, active]);
       toast(`Added ${sku}`);
     }
@@ -1384,12 +1401,17 @@ $('#fSearch').addEventListener('input', (e) => { state.search = e.target.value.t
 $('#fActive').addEventListener('change', (e) => { state.active = e.target.value; render(); });
 $('#fStatus').addEventListener('change', (e) => { state.status = e.target.value; render(); });
 $('#btnReset').addEventListener('click', () => {
-  Object.assign(state, { search: '', active: 'all', status: 'all' });
+  Object.assign(state, { search: '', active: 'all', status: 'all', source: 'all' });
   syncFilters(); render();
 });
 $$('.stat-card').forEach((c) => c.addEventListener('click', () => {
   const k = c.dataset.card;
-  Object.assign(state, { search: '', active: 'all', status: BADGE[k] ? k : 'all' });
+  const src = c.dataset.source;
+  Object.assign(state, {
+    search: '', active: 'all',
+    status: src ? 'all' : (BADGE[k] ? k : 'all'),
+    source: src || 'all',
+  });
   syncFilters(); render();
 }));
 
@@ -2249,9 +2271,11 @@ $('#fabAdd').addEventListener('click', () => openItemForm());
 // ---------- Init ----------
 async function init() {
   if (PHONE_APP) {
-    // No Physical Stock on the phone, so the four remaining cards fill the two columns evenly.
+    // No Physical Stock on the phone, so the four remaining cards fill the two columns evenly —
+    // Manual items is the 5th, left spanning the full width of its own row below them.
     $('#statPhysicalTile').classList.add('hidden');
     $('#statMismatchTile').classList.remove('col-span-2');
+    $('#statManualTile').classList.add('col-span-2');
     $('#dPhysTile').classList.add('hidden');
     $('#dCounts').classList.replace('grid-cols-3', 'grid-cols-2');
     // Counting devices never need to import/export a catalog file.
