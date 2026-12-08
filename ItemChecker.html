@@ -190,10 +190,6 @@
   <section id="tab-items" class="hidden">
     <!-- Stat cards: 2x2 grid on phones, 4 across on desktop -->
     <div class="mb-4 grid grid-cols-2 gap-2 sm:gap-3 md:grid-cols-4">
-      <button data-card="all" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-teal-400">
-        <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Total Items</div>
-        <div id="statTotal" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
-      </button>
       <button data-card="TO COUNT" id="statBinsToCountTile" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-amber-400">
         <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Bins to count</div>
         <div id="statBinsToCount" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
@@ -202,9 +198,12 @@
         <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Opening Stock Qty</div>
         <div id="statPhysical" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
       </div>
+      <!-- Merged with Total Items: the big number stays the actionable "to count" count (click still
+           filters TO COUNT), with the grand total folded in as a small secondary line underneath. -->
       <button data-card="TO COUNT" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-amber-400">
         <div class="text-xs font-medium uppercase tracking-wide text-amber-700">Items to count</div>
         <div id="statToCount" class="num mt-1 text-xl font-bold sm:text-2xl text-amber-700">0</div>
+        <div class="mt-0.5 text-xs text-slate-400">of <span id="statTotal" class="num">0</span> total</div>
       </button>
       <button data-card="MISMATCH" id="statMismatchTile" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-red-400">
         <div class="text-xs font-medium uppercase tracking-wide text-red-600">Mismatch</div>
@@ -2271,11 +2270,9 @@ $('#fabAdd').addEventListener('click', () => openItemForm());
 // ---------- Init ----------
 async function init() {
   if (PHONE_APP) {
-    // No Physical Stock on the phone, so the four remaining cards fill the two columns evenly —
-    // Manual items is the 5th, left spanning the full width of its own row below them.
+    // No Physical Stock on the phone, so the four remaining cards fill the two columns evenly.
     $('#statPhysicalTile').classList.add('hidden');
     $('#statMismatchTile').classList.remove('col-span-2');
-    $('#statManualTile').classList.add('col-span-2');
     $('#dPhysTile').classList.add('hidden');
     $('#dCounts').classList.replace('grid-cols-3', 'grid-cols-2');
     // Counting devices never need to import/export a catalog file.
