@@ -190,7 +190,7 @@
   <section id="tab-items" class="hidden">
     <!-- Stat cards: 2x2 grid on phones, 4 across on desktop -->
     <div class="mb-4 grid grid-cols-2 gap-2 sm:gap-3 md:grid-cols-4">
-      <button data-card="TO COUNT" id="statBinsToCountTile" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-amber-400">
+      <button data-card="PENDING_BINS" id="statBinsToCountTile" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-amber-400">
         <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Bins to count</div>
         <div id="statBinsToCount" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
       </button>
@@ -993,7 +993,12 @@ function listItems() {
     p.push(like, like, like, like, like);
   }
   if (state.active !== 'all') { where.push('active = ?'); p.push(Number(state.active)); }
-  if (state.status !== 'all') { where.push('status = ?'); p.push(state.status); }
+  // A pseudo-status, not a real v_item_check.status value: items with an actual pending bin_counts
+  // row, not every item merely still at "TO COUNT" (which also includes items with zero bins added
+  // yet — those don't have a bin to point to, so "Bins to count" shouldn't claim they do).
+  if (state.status === 'PENDING_BINS') {
+    where.push('id IN (SELECT DISTINCT item_id FROM bin_counts WHERE counter_count IS NULL OR verifier_count IS NULL)');
+  } else if (state.status !== 'all') { where.push('status = ?'); p.push(state.status); }
   if (state.source !== 'all') { where.push('source = ?'); p.push(state.source); }
   const cols = ['item_name', 'sku', 'item_ref'];
   const col = cols.includes(state.sortCol) ? state.sortCol : 'item_name';
@@ -1408,7 +1413,7 @@ $$('.stat-card').forEach((c) => c.addEventListener('click', () => {
   const src = c.dataset.source;
   Object.assign(state, {
     search: '', active: 'all',
-    status: src ? 'all' : (BADGE[k] ? k : 'all'),
+    status: src ? 'all' : (k || 'all'),
     source: src || 'all',
   });
   syncFilters(); render();
