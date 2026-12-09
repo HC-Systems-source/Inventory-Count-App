@@ -2,6 +2,43 @@
 
 Changes to Item Checker, newest first.
 
+## 2026-12-09: Railway deployment, Reserved/For Release tracking, and a bilingual User Guide
+
+- **Deployed to Railway as three isolated services** inside the existing `inventory-subsystem` project
+  (never touching its unrelated `inventory-api`/`Postgres`): `item-checker-api` (Node/Express + its own
+  Postgres), `item-checker-web` (static site wrapper around `ItemChecker.html`), and the Android app
+  rebuilt against the live API URL.
+- **Reserved for SO / For Release ("+ Commitment") tracking**, per bin count entry, per the migration
+  handoff's "count everything physically on the shelf, including reserved stock" rule:
+  - New `commitment_type` (`none`/`reserved`/`for_release`), `commitment_qty`, `commitment_ref`,
+    `commitment_notes` columns on `bin_counts`, synced like every other bin field.
+  - A collapsible "+ Commitment" section on each bin entry (web + phone), auto-expanded once set.
+  - **For Release** quantities are subtracted out of the Zoho Opening Balance export (dropped entirely
+    if fully held back); **Reserved for SO** quantities export unchanged. Neither affects the
+    MATCH/MISMATCH/physical_stock logic.
+  - Two new report presets, "Reservations" and "For Release", and a "Reserve Qty / SO#" column on the
+    web app's All Items per-bin breakdown table.
+  - **Verifier-only editing on the phone** — the Commitment fields are disabled on a Counter-logged-in
+    device, same as the Verifier count field already was.
+- **Item visibility no longer locked to the phone's logged-in warehouse.** The warehouse chosen at phone
+  login still tags the device and gates which fields it can edit, but no longer filters which items show
+  up in Item Search or All Items — any item from any warehouse is now visible/searchable from any device.
+- **Role-restricted sidebar link in the separate Inventory Subsystem dashboard:** the "Inventory Count"
+  tool link, added under a new "Tools" section, is now gated behind `has('ADMIN')` alongside the Admin
+  menu.
+- **Renamed "Item Checker" to "Inventory Count"** in all user-facing text, and re-themed the web/phone UI
+  (violet accent, Inter font) to match the Inventory Subsystem dashboard's own design system via a single
+  Tailwind config remap.
+- **Web app header rearranged:** Item Search/All Items tabs moved into their own row below the header;
+  Import, Export, +Add Item, User Guide, Download APK, and Sign out moved to the header's top-right.
+  Phone header: Sign out pinned top-right next to the title; the role/name/warehouse pill moved to its
+  own row below.
+- **Selected-row highlight** on the All Items table (violet background + ring) so it's obvious which row
+  is expanded.
+- **"Download APK" and "User Guide" buttons** in both apps' header — the web app now bundles and serves
+  the latest built Android APK and a bilingual (English + Tagalog) user manual with real screenshots of
+  both apps (`manual/manual.html`), regenerated into `web/public/` by `web/sync.mjs` on every deploy.
+
 ## 2026-12-08: Multiple bins per item, role-based phone login, and Zoho Opening Balance export
 
 - **An item can now be counted across several bins.** Instead of one Counter/Verifier count per

@@ -3,30 +3,49 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Item Checker</title>
+<title>Inventory Count</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://cdn.tailwindcss.com"></script>
+<script>
+  // Recolors every teal-* utility class to the Inventory Subsystem's violet accent
+  // (its --accent/--accent-dark are exactly Tailwind's violet-600/700) — no markup changes needed.
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          teal: {
+            50: '#f5f3ff', 100: '#ede9fe', 200: '#ddd6fe', 300: '#c4b5fd', 400: '#a78bfa',
+            500: '#8b5cf6', 600: '#7c3aed', 700: '#6d28d9', 800: '#5b21b6', 900: '#4c1d95',
+          },
+        },
+      },
+    },
+  };
+</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <style>
   body {
-    font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, Arial, sans-serif;
+    font-family: 'Inter', ui-sans-serif, system-ui, "Segoe UI", Roboto, Arial, sans-serif;
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
   }
   .num { font-variant-numeric: tabular-nums; }
   .modal-bg { background: rgba(15, 23, 42, .45); }
   th.sortable { cursor: pointer; user-select: none; }
-  th.sortable:hover { color: #0f766e; }
+  th.sortable:hover { color: #6d28d9; }
   textarea.sql { font-family: ui-monospace, Consolas, "Courier New", monospace; tab-size: 2; }
   /* 16px inputs stop phones from zooming in when a field is tapped */
   @media (max-width: 639px) { input, select, textarea { font-size: 16px !important; } }
   #fabAdd { bottom: calc(1.25rem + env(safe-area-inset-bottom)); }
 </style>
 </head>
-<body class="bg-slate-100 text-slate-800 min-h-screen overflow-x-hidden">
+<body class="bg-[#f5f3fb] text-slate-800 min-h-screen overflow-x-hidden">
 
 <!-- Loading overlay -->
-<div id="loading" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-100">
+<div id="loading" class="fixed inset-0 z-50 flex items-center justify-center bg-[#f5f3fb]">
   <div class="text-center">
     <div class="mx-auto mb-3 h-10 w-10 animate-spin rounded-full border-4 border-teal-600 border-t-transparent"></div>
     <p id="loadingText" class="text-slate-600">Loading database…</p>
@@ -35,17 +54,26 @@
 
 <!-- Header -->
 <header class="bg-teal-700 text-white shadow sticky top-0 z-30">
-  <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-4 sm:py-3">
+  <div class="mx-auto flex max-w-7xl flex-wrap items-center gap-2 px-3 py-2.5 sm:px-4 sm:py-3">
     <div class="flex items-center gap-2">
       <div>
-        <h1 class="text-lg sm:text-xl font-bold leading-tight">Item Checker</h1>
+        <h1 class="text-lg sm:text-xl font-bold leading-tight">Inventory Count</h1>
         <p class="text-[11px] sm:text-xs text-teal-100">Stock count · SQLite</p>
       </div>
+    </div>
+
+    <!-- Sync status / role+warehouse pill: moved below the title row on phone (its own line, out of
+         the way of Sign out up top); stays inline right after the title on desktop. -->
+    <div class="order-3 flex w-full items-center gap-2 sm:order-1 sm:w-auto">
       <span id="syncPill" class="hidden rounded-full px-2.5 py-0.5 text-xs font-medium"></span>
       <span id="roleWarehousePill" class="hidden rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-medium"></span>
     </div>
 
-    <div class="flex items-center gap-1.5 sm:gap-2">
+    <!-- Pushed to the far right of its line via ml-auto — same line as the title on phone (Sign out
+         pinned top-right), far right of the full header row on desktop. -->
+    <div class="order-2 ml-auto flex items-center gap-1.5 sm:order-4 sm:gap-2">
+      <a href="https://item-checker-web-production.up.railway.app/manual.html" target="_blank" rel="noopener" class="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs sm:text-sm font-medium hover:bg-white/20 active:bg-white/30">User Guide</a>
+      <a id="btnDownloadApk" href="/InventoryCount.apk" download class="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs sm:text-sm font-medium hover:bg-white/20 active:bg-white/30">Download APK</a>
       <button id="btnImport" class="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs sm:text-sm font-medium hover:bg-white/20 active:bg-white/30">Import</button>
       <div class="relative">
         <button id="btnExport" class="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs sm:text-sm font-medium hover:bg-white/20 active:bg-white/30">Export ▾</button>
@@ -59,17 +87,20 @@
       <button id="btnAdd" class="hidden rounded-lg bg-white px-3 py-1.5 text-sm font-semibold text-teal-800 hover:bg-teal-50 sm:block">+ Add Item</button>
       <button id="btnSignOut" class="hidden rounded-lg px-2.5 py-1.5 text-xs sm:text-sm font-medium text-teal-50 hover:bg-white/10">Sign out</button>
     </div>
-
-    <!-- Segmented tabs: full-width 2-tab bar on phones, inline on desktop -->
-    <nav class="flex w-full sm:w-auto sm:order-none rounded-lg bg-teal-800/60 p-1 text-sm mt-1 sm:mt-0">
-      <button data-tab="search" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition bg-white text-teal-800 shadow-sm">Item Search</button>
-      <button data-tab="items" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition text-teal-50">All Items</button>
-      <button data-tab="sql" class="tab-btn hidden rounded-md px-3 py-1.5 font-medium">SQL Console</button>
-    </nav>
   </div>
 </header>
 
 <main class="mx-auto max-w-7xl px-3 sm:px-4 pb-24 pt-3 sm:pt-5 overflow-x-hidden">
+
+  <!-- Segmented tabs: moved down here (below the header, above the search bar) so the header stays
+       just title + sync pill + toolbar. Full-width 2-tab bar on phones, inline on desktop. -->
+  <div class="mb-4 rounded-xl bg-white p-1.5 shadow-sm ring-1 ring-slate-200">
+    <nav class="flex rounded-lg bg-slate-100 p-1 text-sm">
+      <button data-tab="search" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition bg-white text-teal-800 shadow-sm">Item Search</button>
+      <button data-tab="items" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition text-slate-500">All Items</button>
+      <button data-tab="sql" class="tab-btn hidden rounded-md px-3 py-1.5 font-medium">SQL Console</button>
+    </nav>
+  </div>
 
   <!-- Sample data banner -->
   <div id="sampleBanner" class="mb-4 hidden flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -439,9 +470,9 @@
 </div>
 
 <!-- Sign-in (shared mode) -->
-<div id="loginView" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-100 p-4">
+<div id="loginView" class="fixed inset-0 z-50 hidden items-center justify-center bg-[#f5f3fb] p-4">
   <form id="loginForm" class="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl ring-1 ring-slate-200" novalidate>
-    <h1 class="text-xl font-bold text-teal-800">Item Checker</h1>
+    <h1 class="text-xl font-bold text-teal-800">Inventory Count</h1>
     <p class="mt-1 text-sm text-slate-500">Enter the access code to see the shared item list.</p>
     <label class="mt-4 block text-sm">
       <span class="font-medium">Access code</span>
@@ -455,6 +486,10 @@
           <option value="counter">Counter</option>
           <option value="verifier">Verifier</option>
         </select>
+      </label>
+      <label class="mt-4 block text-sm">
+        <span class="font-medium">Your name</span>
+        <input name="username" type="text" autocomplete="off" placeholder="e.g. Juan" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
       </label>
       <label class="mt-4 block text-sm">
         <span class="font-medium">Warehouse</span>
@@ -485,13 +520,14 @@
 const SQLJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/';
 const LS_DB = 'itemchecker.db.v1';
 // Shared online list, hosted on Railway. Leave API_BASE_URL empty to keep data in this browser only.
-const API_BASE_URL = 'http://localhost:54330'; // TEMP local test value — revert before commit
+const API_BASE_URL = 'https://item-checker-api-production.up.railway.app';
 const ONLINE = !!API_BASE_URL;
 const LS_ACCESS_CODE = 'itemchecker.accessCode';
 const LS_SAMPLE = 'itemchecker.sample';
 // Phone-app-only: which device this is, so one person's entries can't be edited by the other.
 const LS_ROLE = 'itemchecker.role'; // 'counter' | 'verifier'
 const LS_WAREHOUSE = 'itemchecker.warehouse'; // locks the Item Search / All Items lists to one warehouse
+const LS_NAME = 'itemchecker.name'; // typed in at login; stamped onto bin_counts.counter_name/verifier_name
 const HEADERS = ['Item Name', 'SKU', 'ItemRef', 'Warehouse', 'Bin Location', 'Opening Stock Qty', 'Active']; // export only — see IMPORT_HEADERS
 const IMPORT_HEADERS = ['Item Name', 'SKU', 'ItemRef', 'Warehouse', 'Bin Location', 'Active']; // Opening Stock Qty is never imported
 const COL_WIDTHS = [{ wch: 34 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 18 }, { wch: 8 }, { wch: 14 }];
@@ -524,6 +560,18 @@ CREATE TABLE IF NOT EXISTS bin_counts (
   bin_location    TEXT    NOT NULL DEFAULT '',
   counter_count   INTEGER CHECK (counter_count >= 0),
   verifier_count  INTEGER CHECK (verifier_count >= 0),
+  -- Name typed in at login by the phone device that last saved each count — blank on the web app,
+  -- which has no per-device login identity.
+  counter_name    TEXT    NOT NULL DEFAULT '',
+  verifier_name   TEXT    NOT NULL DEFAULT '',
+  -- Migration physical count: how much of this bin's count is already committed elsewhere, so the
+  -- full physical count can still be recorded ("bilangin lahat") while the Zoho Opening Balance
+  -- export knows to hold back what isn't actually free stock. Independent of counter_count/
+  -- verifier_count — not cross-validated against them.
+  commitment_type  TEXT    NOT NULL DEFAULT 'none' CHECK (commitment_type IN ('none','reserved','for_release')),
+  commitment_qty   INTEGER CHECK (commitment_qty >= 0),
+  commitment_ref   TEXT    NOT NULL DEFAULT '',
+  commitment_notes TEXT    NOT NULL DEFAULT '',
   -- Set once the mobile app's "Submit" is tapped, so that entry stops showing in its draft list
   -- there (the web app's All Items / Item Search views keep showing it either way).
   submitted       INTEGER NOT NULL DEFAULT 0 CHECK (submitted IN (0,1)),
@@ -649,9 +697,19 @@ ORDER BY item_name;`],
 FROM items
 ORDER BY updated_at DESC
 LIMIT 20;`],
-  ['Bin count entries', `SELECT i.item_name, i.sku, bc.bin_location, bc.counter_count, bc.verifier_count, bc.updated_at
+  ['Bin count entries', `SELECT i.item_name, i.sku, bc.bin_location, bc.counter_count, bc.counter_name, bc.verifier_count, bc.verifier_name, bc.updated_at
 FROM bin_counts bc
 JOIN items i ON i.id = bc.item_id
+ORDER BY i.item_name, bc.bin_location;`],
+  ['Reservations', `SELECT i.item_name, i.sku, bc.bin_location, bc.commitment_qty AS reserved_qty, bc.commitment_ref AS so_ref, bc.commitment_notes AS notes
+FROM bin_counts bc
+JOIN items i ON i.id = bc.item_id
+WHERE bc.commitment_type = 'reserved'
+ORDER BY i.item_name, bc.bin_location;`],
+  ['For Release', `SELECT i.item_name, i.sku, bc.bin_location, bc.verifier_count AS counted_qty, bc.commitment_qty AS held_back_qty, bc.commitment_ref AS ref, bc.commitment_notes AS notes
+FROM bin_counts bc
+JOIN items i ON i.id = bc.item_id
+WHERE bc.commitment_type = 'for_release'
 ORDER BY i.item_name, bc.bin_location;`],
   ['Schema', `SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%';`],
 ];
@@ -661,7 +719,7 @@ let SQL, db;
 const sync = { snapshot: new Map(), bcSnapshot: new Map(), version: null, dirty: false, online: true };
 let syncInFlight = null; // the one sync run currently in progress, if any — see ensureSynced()
 const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source'];
-const BC_FIELDS = ['item_id', 'bin_location', 'counter_count', 'verifier_count', 'submitted'];
+const BC_FIELDS = ['item_id', 'bin_location', 'counter_count', 'verifier_count', 'counter_name', 'verifier_name', 'commitment_type', 'commitment_qty', 'commitment_ref', 'commitment_notes', 'submitted'];
 const state = { search: '', active: 'all', status: 'all', source: 'all', sortCol: 'item_name', sortDir: 'asc' };
 // Desktop "All Items" table: the item row currently expanded inline to show its bin breakdown
 // (summarizing what's been counted on the mobile app), or null if none is expanded.
@@ -670,9 +728,11 @@ let expandedItemId = null;
 // build-www.mjs sets this to true for the APK; in a browser the page keeps its normal screens.
 const PHONE_APP = !!window.Capacitor;
 // Set once at login (phone app only) — gates which Counter/Verifier field this device can edit and
-// who can tap Submit, and locks the item lists to one warehouse. Stays null on the web app.
+// who can tap Submit. Stays null on the web app. Not used to filter item visibility — any item,
+// regardless of its own warehouse, must show up and be searchable from any device/warehouse login.
 let ROLE = null;
 let LOCKED_WAREHOUSE = null;
+let USER_NAME = null;
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => document.querySelectorAll(s);
 
@@ -768,6 +828,13 @@ function ensureSchema(d) {
   }
   const bcCols = d.exec('PRAGMA table_info(bin_counts)')[0].values.map((c) => c[1]);
   if (!bcCols.includes('submitted')) d.exec('ALTER TABLE bin_counts ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0');
+  for (const c of ['counter_name', 'verifier_name', 'commitment_ref', 'commitment_notes']) {
+    if (!bcCols.includes(c)) d.exec(`ALTER TABLE bin_counts ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!bcCols.includes('commitment_type')) {
+    d.exec(`ALTER TABLE bin_counts ADD COLUMN commitment_type TEXT NOT NULL DEFAULT 'none' CHECK (commitment_type IN ('none','reserved','for_release'))`);
+  }
+  if (!bcCols.includes('commitment_qty')) d.exec('ALTER TABLE bin_counts ADD COLUMN commitment_qty INTEGER CHECK (commitment_qty >= 0)');
   d.exec('DROP VIEW IF EXISTS v_item_check;' + VIEW);
 }
 
@@ -819,7 +886,12 @@ async function fetchItems() {
 }
 async function fetchBinCounts() {
   const rows = await apiFetch('/api/bin_counts');
-  for (const r of rows) { r.counter_count ??= null; r.verifier_count ??= null; }
+  for (const r of rows) {
+    r.counter_count ??= null; r.verifier_count ??= null;
+    r.counter_name ??= ''; r.verifier_name ??= '';
+    r.commitment_type ??= 'none'; r.commitment_qty ??= null;
+    r.commitment_ref ??= ''; r.commitment_notes ??= '';
+  }
   return rows;
 }
 function loadRows(rows, bcRows) {
@@ -932,8 +1004,8 @@ function setOnline(on) {
   sync.online = on;
   setSyncPill(on ? 'online' : 'offline');
 }
-// Resolves with { code, role, warehouse } — role/warehouse are only asked (and required) on the
-// phone app; on the web they stay null and the fields are hidden.
+// Resolves with { code, role, warehouse, name } — role/warehouse/name are only asked (and required)
+// on the phone app; on the web they stay null and the fields are hidden.
 function promptForAccessCode() {
   $('#loading').classList.add('hidden');
   const view = $('#loginView'), f = $('#loginForm'), err = $('#loginError');
@@ -944,15 +1016,16 @@ function promptForAccessCode() {
   err.classList.add('hidden');
   setTimeout(() => f.code.focus(), 50);
   return new Promise((resolve) => {
-    // Not { once: true } — a failed validation (missing role/warehouse) must not consume the
+    // Not { once: true } — a failed validation (missing role/warehouse/name) must not consume the
     // listener, or the form would stop responding to any further submit attempts.
     function onSubmit(e) {
       e.preventDefault();
       const code = f.code.value.trim();
       const role = f.role.value;
       const warehouse = f.warehouse.value;
-      if (!code || (PHONE_APP && (!role || !warehouse))) {
-        err.textContent = !code ? 'Please enter the access code.' : 'Please select your role and warehouse.';
+      const name = f.username.value.trim();
+      if (!code || (PHONE_APP && (!role || !warehouse || !name))) {
+        err.textContent = !code ? 'Please enter the access code.' : 'Please select your role and warehouse, and enter your name.';
         err.classList.remove('hidden');
         return;
       }
@@ -960,7 +1033,7 @@ function promptForAccessCode() {
       view.classList.add('hidden');
       view.classList.remove('flex');
       $('#loading').classList.remove('hidden');
-      resolve({ code, role: role || null, warehouse: warehouse || null });
+      resolve({ code, role: role || null, warehouse: warehouse || null, name: name || null });
     }
     f.addEventListener('submit', onSubmit);
   });
@@ -969,6 +1042,7 @@ $('#btnSignOut').addEventListener('click', () => {
   lsDel(LS_ACCESS_CODE);
   lsDel(LS_ROLE);
   lsDel(LS_WAREHOUSE);
+  lsDel(LS_NAME);
   location.reload();
 });
 
@@ -986,7 +1060,6 @@ function findSku(sku, exceptId = null) {
 
 function listItems() {
   const where = [], p = [];
-  if (PHONE_APP && LOCKED_WAREHOUSE) { where.push('warehouse = ?'); p.push(LOCKED_WAREHOUSE); }
   if (state.search) {
     const like = '%' + state.search.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
     where.push("(item_name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR item_ref LIKE ? ESCAPE '\\' OR warehouse LIKE ? ESCAPE '\\' OR bin_location LIKE ? ESCAPE '\\')");
@@ -1045,30 +1118,42 @@ function binEntryStatus(entry) {
 // nothing to it — enforced by the SUM trigger, not by anything here), shown here as a totals row
 // under the same Quantity column so it reads as part of the same table, not a separate line.
 function binBreakdownHtml(itemId, physicalStock) {
+  const warehouse = query('SELECT warehouse FROM items WHERE id = ?', [itemId])[0]?.warehouse || '';
   // A blank entry that's been added but not yet touched (no Counter, no Verifier) isn't shown here —
   // there's nothing counted to summarize yet, so it would just read as a confusing "pending" row.
   const entries = query(
     'SELECT * FROM bin_counts WHERE item_id = ? AND NOT (counter_count IS NULL AND verifier_count IS NULL) ORDER BY id',
     [itemId]);
+  const countCell = (count, name) => `${count === null ? '—' : fmt(count)}${name ? ` <span class="text-slate-400">· ${esc(name)}</span>` : ''}`;
   const rows = entries.length
     ? entries.map((e) => `
         <tr class="border-t border-slate-100">
           <td class="px-4 py-1.5 text-slate-700">${esc(e.bin_location || '—')}</td>
           <td class="px-4 py-1.5 text-right num font-semibold text-slate-900">${e.verifier_count === null ? '—' : fmt(e.verifier_count)}</td>
+          <td class="px-4 py-1.5 text-slate-700">${esc(warehouse) || '—'}</td>
           <td class="px-4 py-1.5">${badge(binEntryStatus(e))}</td>
           <td class="px-4 py-1.5">${e.submitted
             ? '<span class="rounded-full px-2 py-0.5 text-xs font-semibold ring-1 bg-teal-100 text-teal-700 ring-teal-200">Submitted</span>'
             : '<span class="rounded-full px-2 py-0.5 text-xs font-semibold ring-1 bg-slate-100 text-slate-600 ring-slate-200">Not submitted</span>'}</td>
+          <td class="px-4 py-1.5 text-slate-700">${e.commitment_type && e.commitment_type !== 'none'
+            ? `${e.commitment_type === 'reserved' ? 'Reserved' : 'For Release'}${e.commitment_qty !== null ? ` · ${fmt(e.commitment_qty)}` : ''}${e.commitment_ref ? ` · ${esc(e.commitment_ref)}` : ''}`
+            : '—'}</td>
+          <td class="px-4 py-1.5 num text-slate-700">${countCell(e.counter_count, e.counter_name)}</td>
+          <td class="px-4 py-1.5 num text-slate-700">${countCell(e.verifier_count, e.verifier_name)}</td>
         </tr>`).join('')
-    : `<tr><td colspan="4" class="px-4 py-2 text-sm text-slate-400">No bins counted yet.</td></tr>`;
+    : `<tr><td colspan="8" class="px-4 py-2 text-sm text-slate-400">No bins counted yet.</td></tr>`;
   return `
     <table class="w-full border-t border-slate-100 bg-slate-50 text-sm">
       <thead>
         <tr class="text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
           <th class="px-4 pt-2 pb-1 font-semibold">Bin Location</th>
           <th class="px-4 pt-2 pb-1 text-right font-semibold">Quantity</th>
+          <th class="px-4 pt-2 pb-1 font-semibold">Warehouse</th>
           <th class="px-4 pt-2 pb-1 font-semibold">Status</th>
           <th class="px-4 pt-2 pb-1 font-semibold">Submitted Status</th>
+          <th class="px-4 pt-2 pb-1 font-semibold">Reserve Qty / SO#</th>
+          <th class="px-4 pt-2 pb-1 font-semibold">Counter</th>
+          <th class="px-4 pt-2 pb-1 font-semibold">Verifier</th>
         </tr>
       </thead>
       <tbody>${rows}</tbody>
@@ -1076,6 +1161,10 @@ function binBreakdownHtml(itemId, physicalStock) {
         <tr class="border-t border-slate-200 text-sm font-semibold text-slate-800">
           <td class="px-4 py-2">Opening Stock</td>
           <td class="px-4 py-2 text-right num">${fmt(physicalStock)}</td>
+          <td></td>
+          <td></td>
+          <td></td>
+          <td></td>
           <td></td>
           <td></td>
         </tr>
@@ -1099,7 +1188,7 @@ function render() {
   $('#itemTable').classList.toggle('hidden', !wide);
   $('#itemList').classList.toggle('hidden', wide);
   $('#itemRows').innerHTML = !wide ? '' : rows.map((r) => `
-    <tr data-open="${r.id}" class="cursor-pointer ${r.active ? '' : 'text-slate-400'} ${r.id === expandedItemId ? 'bg-slate-50' : 'hover:bg-slate-50'}">
+    <tr data-open="${r.id}" class="cursor-pointer ${r.active ? '' : 'text-slate-400'} ${r.id === expandedItemId ? 'bg-teal-50 ring-1 ring-inset ring-teal-300' : 'hover:bg-slate-50'}">
       <td class="px-4 py-2.5 font-medium ${r.active ? 'text-slate-800' : ''}">${esc(r.item_name)}</td>
       <td class="px-4 py-2.5 font-mono text-xs">${esc(r.sku)}</td>
       <td class="px-4 py-2.5 text-xs">${r.item_ref ? esc(r.item_ref) : '<span class="text-slate-300">—</span>'}</td>
@@ -1441,7 +1530,7 @@ function showTab(name) {
     b.classList.toggle('bg-white', on);
     b.classList.toggle('text-teal-800', on);
     b.classList.toggle('shadow-sm', on);
-    b.classList.toggle('text-teal-50', !on);
+    b.classList.toggle('text-slate-500', !on);
   });
   if (name === 'items') render();
   if (name === 'search') {
@@ -1477,9 +1566,9 @@ function binEntryHtml(entry) {
   const counterEditable = !PHONE_APP || ROLE === 'counter';
   const verifierEditable = !PHONE_APP || ROLE === 'verifier';
   const canSubmit = complete && hasBin && !submitted && (!PHONE_APP || ROLE === 'verifier');
-  const field = (name, label, flagged, editable) => `
+  const field = (name, label, flagged, editable, nameCol) => `
     <div>
-      <div class="text-xs font-medium text-slate-500">${label}</div>
+      <div class="text-xs font-medium text-slate-500">${label}${entry[nameCol] ? ` <span class="font-normal text-slate-400">· ${esc(entry[nameCol])}</span>` : ''}</div>
       <input data-be-col="${name}" data-be-id="${entry.id}" type="number" inputmode="numeric" min="0" step="1"
         value="${entry[name] === null ? '' : entry[name]}" placeholder="Count" ${editable ? '' : 'disabled'}
         class="num mt-1 w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm font-semibold focus:outline-none focus:ring-1 focus:ring-teal-500 ${!editable ? 'bg-slate-100 text-slate-400' : flagged ? 'border-red-300 bg-white text-red-600' : 'border-slate-300 bg-white text-slate-800 focus:border-teal-500'}">
@@ -1497,9 +1586,29 @@ function binEntryHtml(entry) {
           class="shrink-0 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 active:bg-red-100">✕</button>
       </div>
       <div class="grid grid-cols-2 gap-2">
-        ${field('counter_count', 'Counter', off, counterEditable)}
-        ${field('verifier_count', 'Verifier', false, verifierEditable)}
+        ${field('counter_count', 'Counter', off, counterEditable, 'counter_name')}
+        ${field('verifier_count', 'Verifier', false, verifierEditable, 'verifier_name')}
       </div>
+      <details ${entry.commitment_type !== 'none' ? 'open' : ''}>
+        <summary class="cursor-pointer select-none text-xs font-semibold text-teal-700">+ Commitment</summary>
+        <div class="mt-2 space-y-2 rounded-lg bg-white p-2 ring-1 ring-slate-200">
+          <select data-be-col="commitment_type" data-be-id="${entry.id}" ${verifierEditable ? '' : 'disabled'}
+            class="w-full rounded-lg border px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-teal-500 ${verifierEditable ? 'border-slate-300 bg-white focus:border-teal-500' : 'border-slate-200 bg-slate-100 text-slate-400'}">
+            <option value="none" ${entry.commitment_type === 'none' ? 'selected' : ''}>None</option>
+            <option value="reserved" ${entry.commitment_type === 'reserved' ? 'selected' : ''}>Reserved for SO</option>
+            <option value="for_release" ${entry.commitment_type === 'for_release' ? 'selected' : ''}>For Release (paid, awaiting pickup)</option>
+          </select>
+          <div class="grid grid-cols-2 gap-2">
+            <input data-be-col="commitment_qty" data-be-id="${entry.id}" type="number" inputmode="numeric" min="0" step="1" ${verifierEditable ? '' : 'disabled'}
+              value="${entry.commitment_qty === null ? '' : entry.commitment_qty}" placeholder="Reserved qty"
+              class="num w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-teal-500 ${verifierEditable ? 'border-slate-300 bg-white focus:border-teal-500' : 'border-slate-200 bg-slate-100 text-slate-400'}">
+            <input data-be-col="commitment_ref" data-be-id="${entry.id}" type="text" value="${esc(entry.commitment_ref)}" placeholder="SO # / Reference" ${verifierEditable ? '' : 'disabled'}
+              class="w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-teal-500 ${verifierEditable ? 'border-slate-300 bg-white focus:border-teal-500' : 'border-slate-200 bg-slate-100 text-slate-400'}">
+          </div>
+          <input data-be-col="commitment_notes" data-be-id="${entry.id}" type="text" value="${esc(entry.commitment_notes)}" placeholder="Notes" ${verifierEditable ? '' : 'disabled'}
+            class="w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-teal-500 ${verifierEditable ? 'border-slate-300 bg-white focus:border-teal-500' : 'border-slate-200 bg-slate-100 text-slate-400'}">
+        </div>
+      </details>
       <button type="button" data-be-submit="${entry.id}" data-be-submitted="${submitted ? 1 : 0}" ${canSubmit ? '' : 'disabled'}
         class="w-full rounded-lg px-3 py-1.5 text-sm font-semibold shadow-sm ${canSubmit ? 'bg-teal-700 text-white hover:bg-teal-800 active:bg-teal-900' : 'bg-slate-200 text-slate-400'}">
         ${submitted ? 'Submitted' : (PHONE_APP && ROLE === 'counter' ? 'Waiting for Verifier' : 'Submit')}
@@ -1609,7 +1718,10 @@ async function saveBinCountField(entryId, field, input) {
     input.focus();
     return;
   }
-  exec(`UPDATE bin_counts SET ${field} = ? WHERE id = ?`, [v, entryId]);
+  // Stamp who saved it (phone app only — the web app has no per-device login identity).
+  const nameCol = field === 'counter_count' ? 'counter_name' : field === 'verifier_count' ? 'verifier_name' : null;
+  if (nameCol && USER_NAME) exec(`UPDATE bin_counts SET ${field} = ?, ${nameCol} = ? WHERE id = ?`, [v, USER_NAME, entryId]);
+  else exec(`UPDATE bin_counts SET ${field} = ? WHERE id = ?`, [v, entryId]);
   // Wait for the sync round trip before re-rendering the list — otherwise a newly-added entry's
   // locally-assigned id could still be showing in the DOM when the server reassigns it, and the
   // next save against that stale id would silently match nothing.
@@ -1623,6 +1735,16 @@ async function saveBinEntryLocation(entryId, input) {
   exec('UPDATE bin_counts SET bin_location = ? WHERE id = ?', [input.value.trim(), entryId]);
   await persist();
   render();
+}
+
+// Commitment fields (type/ref/notes) are plain text/select — no numeric parsing, unlike
+// saveBinCountField's counter_count/verifier_count/commitment_qty.
+async function saveBinTextField(entryId, field, input) {
+  exec(`UPDATE bin_counts SET ${field} = ? WHERE id = ?`, [input.value.trim(), entryId]);
+  await persist();
+  render();
+  renderBinEntries(currentSearchItemId);
+  refreshSearchCardStatus();
 }
 
 // Both Counter and Verifier are confirmed filled (the Submit button is disabled otherwise) — save
@@ -1647,7 +1769,13 @@ async function submitBinEntry(entryId) {
     binInput.focus();
     return;
   }
-  exec('UPDATE bin_counts SET bin_location = ?, counter_count = ?, verifier_count = ?, submitted = 1 WHERE id = ?', [bin, c, v, entryId]);
+  // Submit only ever runs on the Verifier device, so only verifier_name is stamped here —
+  // counter_name was already set (if at all) when the Counter device saved its own field.
+  if (USER_NAME) {
+    exec('UPDATE bin_counts SET bin_location = ?, counter_count = ?, verifier_count = ?, verifier_name = ?, submitted = 1 WHERE id = ?', [bin, c, v, USER_NAME, entryId]);
+  } else {
+    exec('UPDATE bin_counts SET bin_location = ?, counter_count = ?, verifier_count = ?, submitted = 1 WHERE id = ?', [bin, c, v, entryId]);
+  }
   await persist();
   render();
   renderBinEntries(currentSearchItemId);
@@ -1753,12 +1881,8 @@ function doTabSearch() {
   }
   $('#btnClearSearch').classList.remove('hidden');
 
-  // Locks search results to this device's warehouse, same as the All Items list — set once at login.
-  const whFilter = PHONE_APP && LOCKED_WAREHOUSE ? ' AND warehouse = ?' : '';
-  const whParam = PHONE_APP && LOCKED_WAREHOUSE ? [LOCKED_WAREHOUSE] : [];
-
   // Exact SKU match first (barcode scanner)
-  const exact = query(`SELECT * FROM v_item_check WHERE UPPER(sku) = UPPER(?)${whFilter}`, [q, ...whParam])[0];
+  const exact = query(`SELECT * FROM v_item_check WHERE UPPER(sku) = UPPER(?)`, [q])[0];
   if (exact) {
     $('#tabSearchMsg').textContent = `Showing exact SKU match: ${exact.sku}`;
     $('#tabSearchMsg').className = 'mt-2 text-xs sm:text-sm text-teal-700 font-medium';
@@ -1769,8 +1893,8 @@ function doTabSearch() {
   // Broader search
   const like = `%${q}%`;
   const rows = query(
-    `SELECT * FROM v_item_check WHERE (sku LIKE ? OR item_name LIKE ? OR item_ref LIKE ? OR warehouse LIKE ? OR bin_location LIKE ?)${whFilter} ORDER BY item_name COLLATE NOCASE LIMIT 50`,
-    [like, like, like, like, like, ...whParam]
+    `SELECT * FROM v_item_check WHERE (sku LIKE ? OR item_name LIKE ? OR item_ref LIKE ? OR warehouse LIKE ? OR bin_location LIKE ?) ORDER BY item_name COLLATE NOCASE LIMIT 50`,
+    [like, like, like, like, like]
   );
 
   if (rows.length === 1) {
@@ -1895,19 +2019,25 @@ $('#searchItemCard').addEventListener('change', (e) => {
   const beBin = e.target.closest('[data-be-bin]');
   if (beBin) { saveBinEntryLocation(Number(beBin.dataset.beBin), beBin); return; }
   const beCol = e.target.closest('[data-be-col]');
-  if (beCol) saveBinCountField(Number(beCol.dataset.beId), beCol.dataset.beCol, beCol);
+  if (beCol) {
+    const field = beCol.dataset.beCol, entryId = Number(beCol.dataset.beId);
+    const isText = field === 'commitment_type' || field === 'commitment_ref' || field === 'commitment_notes';
+    if (isText) saveBinTextField(entryId, field, beCol);
+    else saveBinCountField(entryId, field, beCol);
+  }
 });
 $('#searchItemCard').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     const input = e.target.closest('[data-be-col]');
     if (input) {
-      e.preventDefault();
       const entryId = Number(input.dataset.beId);
       if (input.dataset.beCol === 'counter_count') {
+        e.preventDefault();
         saveBinCountField(entryId, 'counter_count', input);
         const v = $(`[data-be-col="verifier_count"][data-be-id="${entryId}"]`);
         if (v) { v.focus(); v.select(); }
-      } else {
+      } else if (input.dataset.beCol === 'verifier_count') {
+        e.preventDefault();
         // submitBinEntry reads both inputs' live values itself, so it doesn't need to wait on the
         // Counter field's own (possibly still in-flight) save to have landed first.
         const btn = $(`[data-be-submit="${entryId}"]`);
@@ -1964,10 +2094,25 @@ const ZOHO_OB_HEADERS = ['Item Name', 'SKU', 'Opening Stock', 'Opening Stock Val
   'Track Batches', 'Enable Bin Tracking', 'Location Name', 'Batch Reference#', 'Manufacturer Batch#',
   'Manufactured Date', 'Expiry Date', 'Quantity In', 'Bin Name', 'Bin Quantity', 'Serial Numbers'];
 function zohoOpeningBalanceRows() {
-  return query(`SELECT i.item_name, i.sku, i.warehouse, i.physical_stock, bc.bin_location, bc.verifier_count
+  const rows = query(`SELECT i.item_name, i.sku, i.warehouse, i.physical_stock, bc.bin_location, bc.verifier_count, bc.commitment_type, bc.commitment_qty
                 FROM bin_counts bc JOIN items i ON i.id = bc.item_id
                 WHERE bc.submitted = 1
                 ORDER BY i.item_name COLLATE NOCASE, i.sku, bc.bin_location`);
+  // "For Release" stock (paid for, no SO left to re-raise) is held back from Opening Stock and
+  // surfaced separately via the "For Release" report instead — a row fully held back is dropped
+  // entirely. "Reserved for SO" stock still counts as Opening Stock unchanged, since the SO itself
+  // gets re-raised against it.
+  const out = [];
+  for (const r of rows) {
+    if (r.commitment_type === 'for_release') {
+      const held = r.commitment_qty || 0;
+      if (held >= r.verifier_count) continue;
+      out.push({ ...r, verifier_count: r.verifier_count - held });
+    } else {
+      out.push(r);
+    }
+  }
+  return out;
 }
 function exportZohoOpeningBalance() {
   const rows = zohoOpeningBalanceRows();
@@ -2025,7 +2170,7 @@ $$('[data-export]').forEach((b) => b.addEventListener('click', () => exportAs(b.
 const HEADER_ALIASES = {
   item_name: ['itemname', 'name', 'item', 'productname'],
   sku: ['sku', 'itemcode', 'skucode'],
-  warehouse: ['warehouse', 'warehousename', 'wh'],
+  warehouse: ['warehouse', 'warehousename', 'wh', 'locationname'],
   item_ref: ['itemref', 'cfitemref', 'itemreference', 'reference', 'ref', 'refno', 'referenceno', 'referencenumber'],
   // Zoho Inventory: CF.Loc is used before Bin Name, which Zoho leaves blank unless bin tracking is on.
   bin_location: ['binlocation', 'cfloc', 'loc', 'location', 'binname', 'bin'],
@@ -2280,7 +2425,9 @@ async function init() {
     $('#statMismatchTile').classList.remove('col-span-2');
     $('#dPhysTile').classList.add('hidden');
     $('#dCounts').classList.replace('grid-cols-3', 'grid-cols-2');
-    // Counting devices never need to import/export a catalog file.
+    // Counting devices never need to import/export a catalog file, or to download the app they're
+    // already running.
+    $('#btnDownloadApk').classList.add('hidden');
     $('#btnImport').classList.add('hidden');
     $('#btnExport').parentElement.classList.add('hidden');
   }
@@ -2300,16 +2447,18 @@ async function init() {
     let code = lsGet(LS_ACCESS_CODE);
     let role = PHONE_APP ? lsGet(LS_ROLE) : null;
     let warehouse = PHONE_APP ? lsGet(LS_WAREHOUSE) : null;
-    if (!code || (PHONE_APP && (!role || !warehouse))) {
-      ({ code, role, warehouse } = await promptForAccessCode());
+    let name = PHONE_APP ? lsGet(LS_NAME) : null;
+    if (!code || (PHONE_APP && (!role || !warehouse || !name))) {
+      ({ code, role, warehouse, name } = await promptForAccessCode());
     }
     lsSet(LS_ACCESS_CODE, code);
-    if (PHONE_APP) { lsSet(LS_ROLE, role); lsSet(LS_WAREHOUSE, warehouse); }
+    if (PHONE_APP) { lsSet(LS_ROLE, role); lsSet(LS_WAREHOUSE, warehouse); lsSet(LS_NAME, name); }
     ROLE = role;
     LOCKED_WAREHOUSE = warehouse;
+    USER_NAME = name;
     if (PHONE_APP) {
       const pill = $('#roleWarehousePill');
-      pill.textContent = `${ROLE === 'verifier' ? 'Verifier' : 'Counter'} · ${LOCKED_WAREHOUSE}`;
+      pill.textContent = `${ROLE === 'verifier' ? 'Verifier' : 'Counter'} · ${USER_NAME} · ${LOCKED_WAREHOUSE}`;
       pill.classList.remove('hidden');
     }
     try {

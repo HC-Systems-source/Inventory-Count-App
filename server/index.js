@@ -10,7 +10,7 @@ const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'ca
 // the bin_counts_sync_physical_stock trigger (see schema.sql), so a stale client copy can never
 // clobber it.
 const WRITE_FIELDS = FIELDS.filter((f) => f !== 'physical_stock');
-const BC_FIELDS = ['item_id', 'bin_location', 'counter_count', 'verifier_count', 'submitted'];
+const BC_FIELDS = ['item_id', 'bin_location', 'counter_count', 'verifier_count', 'counter_name', 'verifier_name', 'commitment_type', 'commitment_qty', 'commitment_ref', 'commitment_notes', 'submitted'];
 
 const app = express();
 app.use(cors()); // allow all origins; the access code is the real gate

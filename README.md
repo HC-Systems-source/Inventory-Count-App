@@ -1,80 +1,134 @@
-# Item Checker
+# Inventory Count
 
-A small desktop app for checking stock levels. It keeps an item list in a local SQLite database, and checks the **Physical Stock** of each item against the counts of two verifiers.
+A stock-count tool for the HomeCartel Zoho migration physical count. One Item Name/SKU/ItemRef/Warehouse/Bin
+catalog, counted bin-by-bin by a **Counter** and a **Verifier**, synced live between a web app and an
+Android app through a small Railway-hosted server. Also known as "Item Checker" in older history entries
+below and in some file/service names (`ItemChecker.html`, `item-checker-api`, `item-checker-web`).
 
-## Status rules
+## Apps
 
-Rules are checked in order:
+- **Web app** (`ItemChecker.html`, deployed as `web/`) — for admins/reviewers, any browser, no install.
+  Live at the `item-checker-web` Railway service.
+- **Mobile app** (`android-app/`, same `ItemChecker.html` screens via Capacitor) — for people physically
+  counting stock. Each phone logs in once as either **Counter** or **Verifier**, with a name and a
+  warehouse, and stays logged in until Sign out.
+- **Server** (`server/`) — a small Node/Express API in front of its own Postgres database (`BC_FIELDS`/
+  `FIELDS` arrays drive sync), deployed as the `item-checker-api` Railway service. Both apps also run
+  entirely offline on a local SQLite copy (via sql.js) and sync to the server in the background every
+  few seconds whenever online — not a hard dependency for using either app.
+- **User Guide** (`manual/manual.html`) — a bilingual (English + Tagalog) walkthrough with real
+  screenshots of both apps, linked from the "User Guide" button in both apps' header toolbar.
 
-| Status | Rule |
-| --- | --- |
-| NO STOCK | physical = 0 |
-| TO COUNT | Verifier 1 or Verifier 2 has not counted yet |
-| MATCH | both verifier counts equal Physical Stock |
-| MISMATCH | everything else |
+All three (`item-checker-api`, its own Postgres, and `item-checker-web`) are separate Railway services
+inside the `inventory-subsystem` project, fully isolated from that project's unrelated `inventory-api` /
+`Postgres` services.
+
+A legacy **desktop app** (`ItemChecker.pyw`, Python + Tkinter) also exists from before the bin/role/sync
+rework described below — see the "Legacy desktop app" section at the bottom for what still applies to it.
+
+## How counting works
+
+- An item can have **several bin count entries** — one per bin it was actually found in. Each entry has
+  its own Bin Location, **Counter** count, and **Verifier** count.
+- **Opening Stock Qty** is never typed in directly. It's the sum of every *submitted* bin's Verifier
+  count, recalculated automatically (server-side trigger) the moment a bin entry is submitted.
+- Per-bin status: **TO COUNT** (Counter or Verifier count still missing) → **MATCH** (they agree) or
+  **MISMATCH** (they don't). The item-level status rolls this up across all its bins.
+- On the phone, a device logged in as **Counter** can only type into the Counter field; a device logged
+  in as **Verifier** can only type into the Verifier field, the "+ Commitment" section (see below), and
+  is the only one who can tap **Submit** once both counts are in. The web app has no role lock — any
+  field is editable there, for review/correction.
+- Item visibility and search are **not** restricted by the warehouse chosen at phone login — that
+  warehouse only tags who's counting and gates which fields that device can edit; any item from any
+  warehouse shows up and is searchable from any device.
+
+## Reserved / For Release (Commitment tracking)
+
+Built for the migration's "count everything physically on the shelf, including stock already committed
+to an open Sales Order" rule (see `Inventory-Count-Tool-Handoff.md` section 3). Each bin count entry has
+an optional **"+ Commitment"** section (editable on both apps, Verifier-only on the phone):
+
+- **Reserved for SO** — still counted as Opening Stock; the SO gets re-raised in the new org.
+- **For Release** (paid, awaiting pickup) — held back out of the Zoho Opening Balance export so it isn't
+  double-counted, since there's no SO left to re-raise for it.
+
+Each has a Reserved qty, an SO# / Reference, and free-text Notes. The web app's All Items table shows
+this per bin in its own "Reserve Qty / SO#" column, and two report presets ("Reservations", "For
+Release") list it out for reconciliation.
 
 ## Item fields
 
-Item Name, SKU, ItemRef (optional), Warehouse (optional), Bin Location (optional), Physical Stock QTY, Verifier 1 (Count), Verifier 2 (Count), Active. SKUs are unique and not case-sensitive.
+Item Name, SKU, ItemRef (optional), Warehouse (optional), Bin Location (per bin count entry), Opening
+Stock Qty (computed), Active, and `source` (`import` vs `manual`, drives the "Manual Items" stat tile).
+SKUs are unique and not case-sensitive.
 
-**Add Item:** Item Name and SKU are required; the verifier counts are not shown.
+**Add Item:** Item Name and SKU are required; the rest is optional.
 
-**Edit Item:**
-- Item Name and SKU are read-only.
-- Physical Stock **0**: type the count into Physical Stock.
-- Physical Stock **more than 0**: Physical Stock is read-only; enter Verifier 1 (Count) and Verifier 2 (Count). A blank count means not counted yet.
-- To correct a Physical Stock that is already more than 0, import a file or use the SQL Console.
+## Using the web app
 
-## Using the app
-
-- **Item Search tab:** Fast scanning and searching by SKU, barcode, or name. Searching or scanning immediately displays the item's card embedded in the view with inline Verifier 1 & Verifier 2 count entry, instant count result calculation (`MATCH`, `MISMATCH`, `TO COUNT`), Active toggle, and Delete.
-- **Blind verification:** Physical stock quantity is hidden from the verifier card to ensure unbiased stock counts. If a count is not yet saved, it opens in edit mode with numeric keypad support on phones.
-- **All Items tab:** Shows all imported items (`Item Name`, `SKU`, `ItemRef`), stat summary counters (`Total Items`, `Active`, `To count`, `Mismatch`), filters, and table/list views. Tapping or double-clicking any item switches to `Item Search` and opens its card.
-- **Phone resolution adaptation:** Both the desktop app and the Android APK/web app automatically adjust across phone and narrow resolutions down to 360 px width. Search and Clear buttons wrap automatically without clipping, and tabs form a full-width mobile segmented control.
+- **Item Search** tab: scan or search by SKU, name, ItemRef, warehouse, or bin. Shows the item card with
+  every Bin Counts entry inline, each with its own Counter/Verifier fields and "+ Commitment".
+- **All Items** tab: stat tiles (Bins to Count, Items to Count, Mismatch, Manual Items), search + status
+  filters, and a sortable table. Clicking a row expands it in place (highlighted) to a full per-bin
+  breakdown: Bin Location, Quantity, Warehouse, Status, Submitted Status, Reserve Qty/SO#, Counter,
+  Verifier.
+- **Import** a .csv/.xlsx catalog (Item Name, SKU, ItemRef, Warehouse, Bin Location, Active — an existing
+  SKU updates, a new one is added), or restore a `.db` backup.
+- **Export** to Excel/CSV, a SQLite `.db` backup, or the **Zoho Opening Balance (.csv)** — the file that
+  actually gets uploaded to Zoho once counting is done, with "For Release" quantities already subtracted.
+- **Download APK** and **User Guide** links in the header.
 
 ## Files
 
-- `ItemChecker.pyw`: the desktop app (Python + Tkinter)
-- `ItemChecker.html`: web version of the checker (`index.html` redirects to it). The Android app uses the same screens.
-- `android-app/`: the Android app (Capacitor)
-- `supabase_setup.sql`: tables and access rules for the shared online list (turned off for now)
-- `schema.sql`: SQLite schema (table, `updated_at` trigger, `v_item_check` view)
-- `Item_Checker_Project_Plan.pdf`: project plan
-- `HISTORY.md`: list of changes
+- `ItemChecker.html` — the shared app screens (web + phone), SQLite schema, sync logic, UI.
+- `server/` — Node/Express API + Postgres schema (`schema.sql`), deployed as `item-checker-api`.
+- `web/` — static-site wrapper around `ItemChecker.html` (`sync.mjs` regenerates `web/public/` from the
+  root `ItemChecker.html`, the latest built Android APK, and `manual/`), deployed as `item-checker-web`.
+- `android-app/` — the Android app (Capacitor), same screens as `ItemChecker.html`.
+- `manual/` — the bilingual user guide (`manual.html` + `images/`), bundled into `web/public/` on deploy.
+- `Inventory-Count-Tool-Handoff.md` — the migration project's original requirements handoff; the basis
+  for the Reserved/For Release feature and the physical-count rules this tool enforces.
+- `HISTORY.md` — list of changes, newest first.
+- `ItemChecker.pyw`, `schema.sql`, `supabase_setup.sql`, `index.html` — legacy desktop app (see below).
 
-## Running
+## Deploying
 
-Requires Python 3.11 or newer. Excel import/export is optional and needs `openpyxl`:
+```bash
+# Server (after editing server/schema.sql or server/index.js)
+cd server && railway up --service item-checker-api --ci --json
 
-```
-pip install openpyxl
-pythonw ItemChecker.pyw
-```
+# Web app (after editing ItemChecker.html, rebuilding the APK, or editing manual/)
+cd web && node sync.mjs && railway up --service item-checker-web --ci --no-gitignore --json
 
-The app creates `items.db` next to the script on first run. To use a different location, set the `ITEMCHECKER_DB` environment variable. The database is not tracked in git.
-
-## Android app
-
-`android-app/` packs the screens of `ItemChecker.html` into an Android app that works without internet. Its libraries are saved inside the app.
-
-**Install on a phone:** copy `ItemChecker.apk` to the phone (USB cable, Drive or Messenger), open it, and allow **Install unknown apps** when asked. To load the list, tap **Import** and choose `items.db` or a CSV/Excel file. Export opens the phone's Share menu.
-
-The phone keeps its own list. It does not sync with the PC: copy `items.db` over and Import it again when the list changes.
-
-**Rebuild after changing `ItemChecker.html`:** the build tools (Java 21 and the Android SDK) are in `%LOCALAPPDATA%\ItemCheckerBuild`. In PowerShell:
-
-```
-$B = "$env:LOCALAPPDATA\ItemCheckerBuild"; $env:JAVA_HOME = "$B\jdk"; $env:ANDROID_HOME = "$B\sdk"; $env:GRADLE_USER_HOME = "$B\gradle-home"
-cd android-app; npm run sync; cd android; .\gradlew.bat assembleDebug
+# Android app (after editing ItemChecker.html)
+cd android-app && npm run sync && cd android && ./gradlew.bat assembleDebug
+# APK: android-app/android/app/build/outputs/apk/debug/app-debug.apk
+# adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The app file is `android-app\android\app\build\outputs\apk\debug\app-debug.apk`.
+`web/sync.mjs` also copies the latest built APK and the `manual/` folder into `web/public/` on every run,
+so run the Android build *before* the web sync+deploy if you want the web app's Download APK / User Guide
+links to serve the newest copies.
 
 ## Where the data is saved
 
-Each app keeps its own list on the device:
+Both apps keep a full local SQLite copy (via sql.js) and sync it to the shared Postgres server in the
+background. Each device/browser can work fully offline; changes merge in once back online. The server is
+the single source of truth across devices.
 
-- **Desktop:** `items.db`, next to `ItemChecker.pyw`.
-- **Web and Android app:** on the device. Each browser and phone has its own list. To move items between them, use Export and Import.
+---
 
-The shared online list (Supabase) was turned off on 2026-09-30. The code for it is still there. To turn it back on, put the Project URL and key back into `SUPABASE_URL` and `SUPABASE_ANON_KEY` at the top of `ItemChecker.pyw` and in the `<script>` of `ItemChecker.html`, and run `supabase_setup.sql` in the Supabase SQL Editor.
+## Legacy desktop app
+
+`ItemChecker.pyw` (Python 3.11+, Tkinter) predates the bin-count/role/Railway-sync rework above and still
+works standalone against its own local `items.db` — it was not part of today's reworked counting/sync
+flow and is kept only for reference.
+
+```
+pip install openpyxl   # optional, for Excel import/export
+pythonw ItemChecker.pyw
+```
+
+Creates `items.db` next to the script (override with `ITEMCHECKER_DB`). The shared online list
+(Supabase) it once used was turned off on 2026-09-30; `supabase_setup.sql` and the `SUPABASE_URL`/
+`SUPABASE_ANON_KEY` wiring are still in the code if it's ever needed again.

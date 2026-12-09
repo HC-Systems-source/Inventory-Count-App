@@ -40,6 +40,18 @@ create table if not exists bin_counts (
   bin_location    text        not null default '',
   counter_count   integer     check (counter_count >= 0),
   verifier_count  integer     check (verifier_count >= 0),
+  -- Name typed in at login by the phone device that last saved each count — blank on the web app,
+  -- which has no per-device login identity.
+  counter_name    text        not null default '',
+  verifier_name   text        not null default '',
+  -- Reserved/committed-stock tracking for the migration physical count: 'reserved' (active SO, still
+  -- counts as Opening Stock) or 'for_release' (paid/invoiced, no SO to re-raise — held back from the
+  -- Zoho Opening Balance export instead). Additive metadata only — does not affect counter_count /
+  -- verifier_count / physical_stock.
+  commitment_type   text      not null default 'none' check (commitment_type in ('none', 'reserved', 'for_release')),
+  commitment_qty    integer   check (commitment_qty >= 0),
+  commitment_ref    text      not null default '',
+  commitment_notes  text      not null default '',
   -- Set once the mobile app's "Submit" is tapped, so that entry stops showing in its draft list
   -- there (the web app's All Items / Item Search views keep showing it either way).
   submitted       smallint    not null default 0 check (submitted in (0, 1)),
@@ -47,6 +59,12 @@ create table if not exists bin_counts (
   updated_at      timestamptz not null default now()
 );
 alter table bin_counts add column if not exists submitted smallint not null default 0 check (submitted in (0, 1));
+alter table bin_counts add column if not exists counter_name text not null default '';
+alter table bin_counts add column if not exists verifier_name text not null default '';
+alter table bin_counts add column if not exists commitment_type text not null default 'none' check (commitment_type in ('none', 'reserved', 'for_release'));
+alter table bin_counts add column if not exists commitment_qty integer check (commitment_qty >= 0);
+alter table bin_counts add column if not exists commitment_ref text not null default '';
+alter table bin_counts add column if not exists commitment_notes text not null default '';
 
 drop trigger if exists bin_counts_touch_updated_at on bin_counts;
 create trigger bin_counts_touch_updated_at before update on bin_counts
