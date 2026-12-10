@@ -13,10 +13,13 @@ create table if not exists items (
   active          smallint    not null default 1 check (active in (0, 1)),
   -- 'import' (Zoho/CSV import) or 'manual' (typed in via "+ Add Item") — drives the "Manual items" stat tile.
   source          text        not null default 'import' check (source in ('import', 'manual')),
+  -- Free-text remarks, e.g. for an item typed in via "+ Add Item" that isn't in the official catalog yet.
+  notes           text        not null default '',
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now()
 );
 alter table items add column if not exists source text not null default 'import' check (source in ('import', 'manual'));
+alter table items add column if not exists notes text not null default '';
 
 -- SKUs are unique and not case-sensitive (HC-001 = hc-001)
 create unique index if not exists items_sku_nocase on items (lower(sku));

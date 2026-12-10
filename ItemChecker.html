@@ -168,11 +168,21 @@
             <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Warehouse</div>
             <div id="scWh" class="mt-0.5 break-all text-slate-800"></div>
           </div>
+          <div>
+            <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Category</div>
+            <!-- Drives which zone's bins the Bin Location suggestions below offer — "Not set" means
+                 every bin shows up, which is why a wrong-zone bin can get picked. -->
+            <div id="scCategory" class="mt-0.5 break-all text-slate-800"></div>
+          </div>
           <!-- The item's home/default bin isn't shown here — each Bin Counts entry below has its own
                Bin Location, which is what counting actually uses. -->
           <div>
             <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Opening Stock Qty</div>
             <div id="scPhys" class="num mt-0.5 text-slate-800"></div>
+          </div>
+          <div id="scNotesBox" class="hidden">
+            <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Notes</div>
+            <div id="scNotes" class="mt-0.5 whitespace-pre-wrap break-words text-slate-800"></div>
           </div>
 
           <!-- Bin Counts: one box per bin the item was actually found/counted in, same on web and phone.
@@ -363,8 +373,8 @@
     </div>
     <div class="space-y-3 px-5 py-4">
       <label class="block text-sm">
-        <span class="font-medium">Item Name <span class="req text-red-500">*</span></span>
-        <input name="item_name" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500 read-only:bg-slate-100 read-only:text-slate-600">
+        <span class="font-medium">Item Name</span>
+        <input name="item_name" placeholder="Optional if not yet known" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500 read-only:bg-slate-100 read-only:text-slate-600">
       </label>
       <label class="block text-sm">
         <span class="font-medium">SKU <span class="req text-red-500">*</span></span>
@@ -380,9 +390,18 @@
         <datalist id="warehouseList"></datalist>
       </label>
       <label class="block text-sm">
+        <span class="font-medium">Category</span>
+        <select name="category" id="itemFormCategory" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"></select>
+        <p class="mt-1 text-xs text-slate-500">Picks which zone's bins show up below.</p>
+      </label>
+      <label class="block text-sm">
         <span class="font-medium">Bin Location</span>
         <input name="bin_location" list="binList" autocomplete="off" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
         <datalist id="binList"></datalist>
+      </label>
+      <label class="block text-sm">
+        <span class="font-medium">Notes</span>
+        <textarea name="notes" rows="2" placeholder="Any remarks about this item" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"></textarea>
       </label>
       <label class="flex items-center gap-2 text-sm">
         <input name="active" type="checkbox" checked class="h-4 w-4 accent-teal-700">
@@ -419,7 +438,8 @@
     </div>
     <div class="space-y-3 px-5 py-4 text-sm">
       <p class="text-slate-600">Choose a <b>.csv</b> or <b>.xlsx</b> file with the columns
-        <i>Item Name, SKU, ItemRef, Warehouse, Bin Location, Active</i>. An existing SKU is updated, a new SKU is added.
+        <i>Item Name, SKU, ItemRef, Warehouse, Category, Bin Location, Active</i>. An existing SKU is updated, a new SKU is added.
+        Category Name (Zoho's export column) is matched too — it picks which zone's bins the Item Search tab suggests.
         Opening Stock Qty is never imported — it fills in on its own as bins get counted.
         Or choose a <b>.db</b> backup to restore.</p>
       <button id="btnTemplate" type="button" class="text-teal-700 underline hover:text-teal-900">Download import template</button>
@@ -528,9 +548,9 @@ const LS_SAMPLE = 'itemchecker.sample';
 const LS_ROLE = 'itemchecker.role'; // 'counter' | 'verifier'
 const LS_WAREHOUSE = 'itemchecker.warehouse'; // locks the Item Search / All Items lists to one warehouse
 const LS_NAME = 'itemchecker.name'; // typed in at login; stamped onto bin_counts.counter_name/verifier_name
-const HEADERS = ['Item Name', 'SKU', 'ItemRef', 'Warehouse', 'Bin Location', 'Opening Stock Qty', 'Active']; // export only — see IMPORT_HEADERS
-const IMPORT_HEADERS = ['Item Name', 'SKU', 'ItemRef', 'Warehouse', 'Bin Location', 'Active']; // Opening Stock Qty is never imported
-const COL_WIDTHS = [{ wch: 34 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 18 }, { wch: 8 }, { wch: 14 }];
+const HEADERS = ['Item Name', 'SKU', 'ItemRef', 'Warehouse', 'Category', 'Bin Location', 'Opening Stock Qty', 'Active']; // export only — see IMPORT_HEADERS
+const IMPORT_HEADERS = ['Item Name', 'SKU', 'ItemRef', 'Warehouse', 'Category', 'Bin Location', 'Active']; // Opening Stock Qty is never imported
+const COL_WIDTHS = [{ wch: 34 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 18 }, { wch: 8 }, { wch: 14 }];
 
 // Older databases still have a committed_stock column; it is no longer used.
 const SCHEMA = `
@@ -542,6 +562,8 @@ CREATE TABLE IF NOT EXISTS items (
   warehouse       TEXT    NOT NULL DEFAULT '',
   bin_location    TEXT    NOT NULL DEFAULT '',
   category        TEXT    NOT NULL DEFAULT '',
+  -- Free-text remarks, e.g. for an item typed in via "+ Add Item" that isn't in the official catalog yet.
+  notes           TEXT    NOT NULL DEFAULT '',
   physical_stock  INTEGER NOT NULL DEFAULT 0 CHECK (physical_stock  >= 0),
   active          INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
   -- 'import' (Zoho/CSV import) or 'manual' (typed in via "+ Add Item") — drives the "Manual items" stat tile.
@@ -610,7 +632,7 @@ END;`;
 // in Zoho later. A submitted bin still in MISMATCH holds its quantity out until it's fixed.
 const VIEW = `
 CREATE VIEW v_item_check AS
-SELECT i.id, i.item_name, i.sku, i.item_ref, i.warehouse, i.bin_location, i.category, i.physical_stock, i.active, i.source,
+SELECT i.id, i.item_name, i.sku, i.item_ref, i.warehouse, i.bin_location, i.category, i.physical_stock, i.active, i.source, i.notes,
        COALESCE(bc.entry_count, 0) AS entry_count,
        COALESCE(bc.pending_count, 0) AS pending_count,
        COALESCE(bc.counted_total, 0) AS counted_total,
@@ -666,6 +688,14 @@ function binsForCategory(category) {
   const zone = CATEGORY_TO_ZONE[String(category || '').trim()];
   return zone ? BIN_ZONES[zone] : ALL_BINS;
 }
+// Grouped by zone so the Add/Edit Item form's Category picker visually matches how the Bin
+// Location suggestions below it get filtered — picking a category is what fixes a wrong-zone bin.
+function categoryOptionsHtml() {
+  const zones = {};
+  for (const [cat, zone] of Object.entries(CATEGORY_TO_ZONE)) (zones[zone] ??= []).push(cat);
+  return '<option value="">— Not set (shows every bin) —</option>' + Object.entries(zones).map(([zone, cats]) =>
+    `<optgroup label="${esc(zone)}">${cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</optgroup>`).join('');
+}
 
 // physical_stock (Opening Stock Qty) is always 0 here — it only fills in once bins get counted.
 const SAMPLE_ITEMS = [
@@ -718,7 +748,7 @@ let SQL, db;
 // snapshot/bcSnapshot: id -> FIELDS/BC_FIELDS values as last loaded from the server; local edits are diffed against them.
 const sync = { snapshot: new Map(), bcSnapshot: new Map(), version: null, dirty: false, online: true };
 let syncInFlight = null; // the one sync run currently in progress, if any — see ensureSynced()
-const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source'];
+const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes'];
 const BC_FIELDS = ['item_id', 'bin_location', 'counter_count', 'verifier_count', 'counter_name', 'verifier_name', 'commitment_type', 'commitment_qty', 'commitment_ref', 'commitment_notes', 'submitted'];
 const state = { search: '', active: 'all', status: 'all', source: 'all', sortCol: 'item_name', sortDir: 'asc' };
 // Desktop "All Items" table: the item row currently expanded inline to show its bin breakdown
@@ -820,7 +850,7 @@ function ensureSchema(d) {
     DROP TRIGGER IF EXISTS trg_bin_counts_stock_del;`);
   d.exec(SCHEMA);
   const cols = d.exec('PRAGMA table_info(items)')[0].values.map((c) => c[1]);
-  for (const c of ['item_ref', 'warehouse', 'bin_location']) {
+  for (const c of ['item_ref', 'warehouse', 'bin_location', 'notes']) {
     if (!cols.includes(c)) d.exec(`ALTER TABLE items ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
   }
   if (!cols.includes('source')) {
@@ -881,7 +911,7 @@ async function fetchItems() {
   const rows = await apiFetch('/api/items');
   // Falls back to 'import' if the server hasn't picked up the source column yet (pre-restart) —
   // keeps old and new clients talking to the same server from breaking each other's pull/load.
-  for (const r of rows) r.source ??= 'import';
+  for (const r of rows) { r.source ??= 'import'; r.notes ??= ''; }
   return rows;
 }
 async function fetchBinCounts() {
@@ -1016,9 +1046,9 @@ function promptForAccessCode() {
   err.classList.add('hidden');
   setTimeout(() => f.code.focus(), 50);
   return new Promise((resolve) => {
-    // Not { once: true } — a failed validation (missing role/warehouse/name) must not consume the
-    // listener, or the form would stop responding to any further submit attempts.
-    function onSubmit(e) {
+    // Not { once: true } — a failed validation (missing role/warehouse/name, or a role/name conflict)
+    // must not consume the listener, or the form would stop responding to any further submit attempts.
+    async function onSubmit(e) {
       e.preventDefault();
       const code = f.code.value.trim();
       const role = f.role.value;
@@ -1028,6 +1058,35 @@ function promptForAccessCode() {
         err.textContent = !code ? 'Please enter the access code.' : 'Please select your role and warehouse, and enter your name.';
         err.classList.remove('hidden');
         return;
+      }
+      // A name must stay on one side of the Counter/Verifier divide for the whole count — once it has
+      // submitted data as one role, it can no longer log in as the other, so nobody ends up checking
+      // their own count. Checked against the server (not the as-yet-unloaded local db) at login time.
+      if (PHONE_APP) {
+        const btn = f.querySelector('button[type=submit]');
+        btn.disabled = true;
+        err.classList.add('hidden');
+        try {
+          lsSet(LS_ACCESS_CODE, code);
+          const bcRows = await fetchBinCounts();
+          const oppositeCol = role === 'verifier' ? 'counter_name' : 'verifier_name';
+          const oppositeRole = role === 'verifier' ? 'Counter' : 'Verifier';
+          const nameLower = name.toLowerCase();
+          const conflict = bcRows.some((r) => r.submitted && r[oppositeCol].trim().toLowerCase() === nameLower);
+          if (conflict) {
+            err.textContent = `"${name}" already submitted data as ${oppositeRole} and can't also log in as ${role === 'verifier' ? 'Verifier' : 'Counter'}. Please use a different name.`;
+            err.classList.remove('hidden');
+            btn.disabled = false;
+            return;
+          }
+        } catch (ex) {
+          if (ex.message === 'UNAUTHORIZED') return; // apiFetch is already reloading the page
+          err.textContent = `Could not verify: ${ex.message}`;
+          err.classList.remove('hidden');
+          btn.disabled = false;
+          return;
+        }
+        btn.disabled = false;
       }
       f.removeEventListener('submit', onSubmit);
       view.classList.add('hidden');
@@ -1274,11 +1333,18 @@ function suggestions(col) {
     .map((r) => `<option value="${esc(r.v)}">`).join('');
 }
 
+// Bin Location suggestions follow whichever Category is currently picked, same zone filter the
+// Item Search tab's bin entries use — so this form can't offer a wrong-zone bin either.
+function refreshItemFormBinList() {
+  $('#binList').innerHTML = binsForCategory(form.category.value).map((b) => `<option value="${esc(b)}">`).join('');
+}
+form.category.addEventListener('change', refreshItemFormBinList);
+
 function openItemForm(id = null) {
   editingId = id;
   form.reset();
   $('#warehouseList').innerHTML = suggestions('warehouse');
-  $('#binList').innerHTML = suggestions('bin_location');
+  $('#itemFormCategory').innerHTML = categoryOptionsHtml();
   $('#itemError').classList.add('hidden');
   const r = id ? query('SELECT * FROM items WHERE id = ?', [id])[0] : null;
   if (id && !r) return;
@@ -1290,11 +1356,14 @@ function openItemForm(id = null) {
     form.sku.value = r.sku;
     form.item_ref.value = r.item_ref;
     form.warehouse.value = r.warehouse;
+    form.category.value = r.category;
     form.bin_location.value = r.bin_location;
+    form.notes.value = r.notes;
     form.active.checked = !!r.active;
   } else {
     form.warehouse.value = 'HC WH3 BAESA'; // the only warehouse this app tracks today
   }
+  refreshItemFormBinList();
   openModal('#itemModal');
   const first = form.item_name;
   setTimeout(() => { first.focus(); if (r) first.select(); }, 50);
@@ -1308,21 +1377,24 @@ form.addEventListener('submit', (e) => {
     const sku = form.sku.value.trim();
     const ref = form.item_ref.value.trim();
     const wh = form.warehouse.value.trim();
+    const category = form.category.value.trim();
     const bin = form.bin_location.value.trim();
+    const notes = form.notes.value.trim();
     const active = form.active.checked ? 1 : 0;
     if (editingId) {
-      exec('UPDATE items SET item_ref=?, warehouse=?, bin_location=?, active=? WHERE id=?',
-        [ref, wh, bin, active, editingId]);
+      exec('UPDATE items SET item_ref=?, warehouse=?, category=?, bin_location=?, active=?, notes=? WHERE id=?',
+        [ref, wh, category, bin, active, notes, editingId]);
       toast(`Updated ${sku}`);
     } else {
-      if (!name) throw new Error('Item Name is required.');
+      // Item Name is optional — "+ Add Item" is also used to log an item that isn't in the list yet,
+      // sometimes before its official name is known; SKU is still required to identify/match it.
       if (!sku) throw new Error('SKU is required.');
       const dup = findSku(sku);
       if (dup) throw new Error(`SKU "${dup.sku}" already exists (${dup.item_name}). SKUs are not case-sensitive.`);
       // physical_stock defaults to 0 — Opening Stock Qty is never typed in; it fills in as bins get counted.
       // source='manual' marks it as typed in here (the + Add Item form), not from a Zoho/CSV import.
-      exec("INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, active, source) VALUES (?,?,?,?,?,?,'manual')",
-        [name, sku, ref, wh, bin, active]);
+      exec("INSERT INTO items (item_name, sku, item_ref, warehouse, category, bin_location, active, source, notes) VALUES (?,?,?,?,?,?,?,'manual',?)",
+        [name, sku, ref, wh, category, bin, active, notes]);
       toast(`Added ${sku}`);
     }
     persist();
@@ -1547,6 +1619,10 @@ let currentSearchItemId = null;
 // suggestion dropdown below — a plain <datalist> was unreliable on the Android WebView (the
 // suggestion list would collapse mid-scroll/tap), so entries get a hand-rolled filtered list instead.
 let currentItemBins = [];
+// Web app only: a bin entry's fields start locked (read-only) so a stray click/scroll can't change
+// an already-counted value — "Edit" unlocks that one entry until "Done" locks it again. The phone app
+// doesn't use this; its Counter/Verifier role gating already covers accidental edits there.
+const unlockedBinEntries = new Set();
 // A count typed into Counter/Verifier: '' -> null (not entered yet), a bad value -> undefined.
 function parseCount(raw) {
   const s = String(raw).trim();
@@ -1561,10 +1637,13 @@ function binEntryHtml(entry) {
   const complete = entry.counter_count !== null && entry.verifier_count !== null;
   const hasBin = (entry.bin_location || '').trim() !== '';
   const submitted = !!entry.submitted;
+  // Web app only: fields start locked (read-only) until "Edit" is tapped, so a stray click/scroll
+  // can't change an already-counted value — there's no role gating on web the way the phone app has.
+  const webLocked = !PHONE_APP && !unlockedBinEntries.has(entry.id);
   // Phone app only: each device is logged in as either Counter or Verifier, so it can only type
   // into its own field — and only the Verifier device can ever tap Submit (set once at login).
-  const counterEditable = !PHONE_APP || ROLE === 'counter';
-  const verifierEditable = !PHONE_APP || ROLE === 'verifier';
+  const counterEditable = (!PHONE_APP || ROLE === 'counter') && !webLocked;
+  const verifierEditable = (!PHONE_APP || ROLE === 'verifier') && !webLocked;
   const canSubmit = complete && hasBin && !submitted && (!PHONE_APP || ROLE === 'verifier');
   // A quantity can't be entered until the bin is picked — a count with no bin reference is
   // meaningless, and this also matches the existing Submit-time requirement ("Bin Location is
@@ -1580,13 +1659,16 @@ function binEntryHtml(entry) {
     <div class="rounded-xl bg-slate-50 p-2.5 sm:p-3 ring-1 ring-slate-200/60 space-y-2">
       <div class="flex items-center gap-1.5">
         <div class="relative w-full min-w-0">
-          <input autocomplete="off" placeholder="Bin Location"
+          <input autocomplete="off" placeholder="Bin Location" ${webLocked ? 'disabled' : ''}
             data-be-bin="${entry.id}" value="${esc(entry.bin_location)}"
-            class="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+            class="w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-teal-500 ${webLocked ? 'border-slate-200 bg-slate-100 text-slate-400' : 'border-slate-300 bg-white focus:border-teal-500'}">
           <div data-be-bin-sugg="${entry.id}" class="hidden fixed z-50 max-h-48 overflow-y-auto rounded-lg border border-slate-300 bg-white py-1 text-sm shadow-lg"></div>
         </div>
-        <button type="button" data-be-delete="${entry.id}"
-          class="shrink-0 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 active:bg-red-100">✕</button>
+        ${!PHONE_APP ? `
+        <button type="button" data-be-toggle-edit="${entry.id}"
+          class="shrink-0 rounded-md border px-2 py-1.5 text-xs font-semibold ${webLocked ? 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50' : 'border-teal-700 bg-teal-50 text-teal-800 hover:bg-teal-100'}">${webLocked ? 'Edit' : 'Done'}</button>` : ''}
+        <button type="button" data-be-delete="${entry.id}" ${webLocked ? 'disabled' : ''}
+          class="shrink-0 rounded-md border px-2 py-1.5 text-xs font-semibold ${webLocked ? 'cursor-not-allowed border-slate-200 text-slate-300' : 'border-slate-300 bg-white text-red-600 hover:bg-red-50 active:bg-red-100'}">✕</button>
       </div>
       <div class="grid grid-cols-2 gap-2">
         ${field('counter_count', 'Counter', off, counterEditable, 'counter_name')}
@@ -1830,8 +1912,11 @@ function renderSearchCard(r, setFocus = true) {
   $('#scSku').textContent = r.sku;
   $('#scRef').textContent = r.item_ref || '—';
   $('#scWh').textContent = r.warehouse || '—';
+  $('#scCategory').textContent = r.category || 'Not set — showing every bin';
   currentItemBins = binsForCategory(r.category);
   $('#scPhys').textContent = fmt(r.physical_stock);
+  $('#scNotesBox').classList.toggle('hidden', !r.notes);
+  $('#scNotes').textContent = r.notes || '';
 
   // Bin Counts list is the same on web and phone now — only Active/Delete stay web-only.
   $('#scActiveBox').classList.toggle('hidden', PHONE_APP);
@@ -1859,7 +1944,15 @@ async function addBinEntry() {
     // Bin Location, not Counter — a quantity can't be typed until the bin is picked.
     const inputs = $$('#scBinEntries [data-be-bin]');
     const last = inputs[inputs.length - 1];
-    if (last) last.focus();
+    if (!last) return;
+    if (!PHONE_APP) {
+      // A freshly added entry is obviously meant to be typed into right away — start it unlocked
+      // instead of making the user immediately tap "Edit" on the thing they just created.
+      unlockedBinEntries.add(Number(last.dataset.beBin));
+      renderBinEntries(currentSearchItemId);
+    }
+    const toFocus = $(`[data-be-bin="${last.dataset.beBin}"]`);
+    if (toFocus) toFocus.focus();
   }, 50);
 }
 
@@ -1998,6 +2091,13 @@ $('#searchItemCard').addEventListener('click', (e) => {
     deleteBinEntry(Number(beDelete.dataset.beDelete));
     return;
   }
+  const beToggleEdit = e.target.closest('[data-be-toggle-edit]');
+  if (beToggleEdit) {
+    const id = Number(beToggleEdit.dataset.beToggleEdit);
+    if (unlockedBinEntries.has(id)) unlockedBinEntries.delete(id); else unlockedBinEntries.add(id);
+    renderBinEntries(currentSearchItemId);
+    return;
+  }
   // Also shown on 'click', not just 'focusin' — switching here straight from a number-keyboard
   // field (Counter/Verifier) to this plain-text one makes Android swap IME types, and that
   // transition can eat/delay the focus event. A tap on the field itself still always fires click.
@@ -2106,12 +2206,12 @@ $('#scBtnDelete').addEventListener('click', () => {
 
 // ---------- Export ----------
 function exportRows() {
-  return query(`SELECT item_name, sku, item_ref, warehouse, bin_location, physical_stock, active, status
+  return query(`SELECT item_name, sku, item_ref, warehouse, category, bin_location, physical_stock, active, status
                 FROM v_item_check ORDER BY item_name COLLATE NOCASE, sku`);
 }
 // "Count Result" is for reading only; Import ignores it.
 function itemsSheet(rows, boolActive) {
-  const aoa = [[...HEADERS, 'Count Result'], ...rows.map((r) => [r.item_name, r.sku, r.item_ref, r.warehouse, r.bin_location,
+  const aoa = [[...HEADERS, 'Count Result'], ...rows.map((r) => [r.item_name, r.sku, r.item_ref, r.warehouse, r.category, r.bin_location,
     r.physical_stock,
     boolActive ? !!r.active : (r.active ? 'TRUE' : 'FALSE'), r.status])];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -2365,15 +2465,16 @@ $('#btnTemplate').addEventListener('click', () => {
     ['Item Name and SKU are required.'],
     ['SKU must be unique. It is not case-sensitive (HC-001 = hc-001). An existing SKU is updated on import.'],
     ['ItemRef is optional. If the file has no ItemRef column, existing ItemRefs are kept.'],
-    ['Warehouse and Bin Location are optional. If the file has no such column, the saved values are kept.'],
+    ['Warehouse, Category and Bin Location are optional. If the file has no such column, the saved values are kept.'],
+    ['Category should match Zoho\'s Category Name (e.g. "Wall Lights", "Chandeliers") — it picks which zone of bins the Item Search tab suggests for that item.'],
     ['Active: TRUE/FALSE, YES/NO, 1/0, or Active/Inactive. Blank = TRUE.'],
     ['Opening Stock Qty and Counter/Verifier bin counts are never imported — Opening Stock Qty fills in on its own as bins get counted in the Item Search tab.'],
     [],
     ['Example'],
     IMPORT_HEADERS,
-    ['Nordic Dining Chair', 'HC-CHR-001', 'REF-1001', 'WH1 BANAWE', 'A-01', 'TRUE'],
-    ['Oak Coffee Table', 'HC-TBL-014', 'REF-1002', 'WH1 BANAWE', 'A-02', 'TRUE'],
-    ['Rattan Floor Lamp', 'HC-LMP-077', '', '', '', 'FALSE'],
+    ['Nordic Dining Chair', 'HC-CHR-001', 'REF-1001', 'WH1 BANAWE', 'Chandeliers', 'A-01', 'TRUE'],
+    ['Oak Coffee Table', 'HC-TBL-014', 'REF-1002', 'WH1 BANAWE', '', 'A-02', 'TRUE'],
+    ['Rattan Floor Lamp', 'HC-LMP-077', '', '', 'Floor Lamps', '', 'FALSE'],
   ]);
   help['!cols'] = COL_WIDTHS;
   XLSX.utils.book_append_sheet(wb, help, 'Instructions');
