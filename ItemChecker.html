@@ -1566,12 +1566,15 @@ function binEntryHtml(entry) {
   const counterEditable = !PHONE_APP || ROLE === 'counter';
   const verifierEditable = !PHONE_APP || ROLE === 'verifier';
   const canSubmit = complete && hasBin && !submitted && (!PHONE_APP || ROLE === 'verifier');
+  // A quantity can't be entered until the bin is picked — a count with no bin reference is
+  // meaningless, and this also matches the existing Submit-time requirement ("Bin Location is
+  // required before submitting") by catching it earlier, right where it's typed.
   const field = (name, label, flagged, editable, nameCol) => `
     <div>
       <div class="text-xs font-medium text-slate-500">${label}${entry[nameCol] ? ` <span class="font-normal text-slate-400">· ${esc(entry[nameCol])}</span>` : ''}</div>
       <input data-be-col="${name}" data-be-id="${entry.id}" type="number" inputmode="numeric" min="0" step="1"
-        value="${entry[name] === null ? '' : entry[name]}" placeholder="Count" ${editable ? '' : 'disabled'}
-        class="num mt-1 w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm font-semibold focus:outline-none focus:ring-1 focus:ring-teal-500 ${!editable ? 'bg-slate-100 text-slate-400' : flagged ? 'border-red-300 bg-white text-red-600' : 'border-slate-300 bg-white text-slate-800 focus:border-teal-500'}">
+        value="${entry[name] === null ? '' : entry[name]}" placeholder="${hasBin ? 'Count' : 'Pick a bin first'}" ${editable && hasBin ? '' : 'disabled'}
+        class="num mt-1 w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm font-semibold focus:outline-none focus:ring-1 focus:ring-teal-500 ${!(editable && hasBin) ? 'bg-slate-100 text-slate-400' : flagged ? 'border-red-300 bg-white text-red-600' : 'border-slate-300 bg-white text-slate-800 focus:border-teal-500'}">
     </div>`;
   return `
     <div class="rounded-xl bg-slate-50 p-2.5 sm:p-3 ring-1 ring-slate-200/60 space-y-2">
@@ -1711,6 +1714,17 @@ function refreshEntrySubmitState(entryId) {
   btn.classList.toggle('text-slate-400', !ok);
 }
 
+// A phone device logged in with a locked warehouse claims the item for that warehouse the moment it
+// actually counts it — the catalog's own warehouse value may be stale (items move around, or get
+// counted somewhere other than where they were originally received), so whichever device is physically
+// counting the item is the source of truth for where it now is. The web app has no login warehouse, so
+// this never runs there.
+function claimItemWarehouse(itemId) {
+  if (!PHONE_APP || !LOCKED_WAREHOUSE) return;
+  exec('UPDATE items SET warehouse = ? WHERE id = ? AND warehouse != ?', [LOCKED_WAREHOUSE, itemId, LOCKED_WAREHOUSE]);
+  if (itemId === currentSearchItemId) $('#scWh').textContent = LOCKED_WAREHOUSE;
+}
+
 async function saveBinCountField(entryId, field, input) {
   const v = parseCount(input.value);
   if (v === undefined) {
@@ -1722,6 +1736,10 @@ async function saveBinCountField(entryId, field, input) {
   const nameCol = field === 'counter_count' ? 'counter_name' : field === 'verifier_count' ? 'verifier_name' : null;
   if (nameCol && USER_NAME) exec(`UPDATE bin_counts SET ${field} = ?, ${nameCol} = ? WHERE id = ?`, [v, USER_NAME, entryId]);
   else exec(`UPDATE bin_counts SET ${field} = ? WHERE id = ?`, [v, entryId]);
+  if (field === 'counter_count' || field === 'verifier_count') {
+    const row = query('SELECT item_id FROM bin_counts WHERE id = ?', [entryId])[0];
+    if (row) claimItemWarehouse(row.item_id);
+  }
   // Wait for the sync round trip before re-rendering the list — otherwise a newly-added entry's
   // locally-assigned id could still be showing in the DOM when the server reassigns it, and the
   // next save against that stale id would silently match nothing.
@@ -1732,9 +1750,19 @@ async function saveBinCountField(entryId, field, input) {
 }
 
 async function saveBinEntryLocation(entryId, input) {
+  const hadBin = input.value.trim() !== '';
   exec('UPDATE bin_counts SET bin_location = ? WHERE id = ?', [input.value.trim(), entryId]);
   await persist();
   render();
+  // Re-render so the Counter/Verifier fields unlock immediately once a bin is picked, instead of
+  // staying disabled until some other action happens to redraw the list.
+  renderBinEntries(currentSearchItemId);
+  // Continue the natural flow straight into whichever count field this device can edit.
+  if (hadBin) {
+    const next = $(`[data-be-col="counter_count"][data-be-id="${entryId}"]:not([disabled])`)
+      || $(`[data-be-col="verifier_count"][data-be-id="${entryId}"]:not([disabled])`);
+    if (next) next.focus();
+  }
 }
 
 // Commitment fields (type/ref/notes) are plain text/select — no numeric parsing, unlike
@@ -1776,6 +1804,7 @@ async function submitBinEntry(entryId) {
   } else {
     exec('UPDATE bin_counts SET bin_location = ?, counter_count = ?, verifier_count = ?, submitted = 1 WHERE id = ?', [bin, c, v, entryId]);
   }
+  claimItemWarehouse(currentSearchItemId);
   await persist();
   render();
   renderBinEntries(currentSearchItemId);
@@ -1819,6 +1848,7 @@ async function addBinEntry() {
   // Left blank (not pre-filled from the item's home bin) — a new entry is meant for a different
   // bin, and the datalist dropdown is still right there to pick one.
   exec('INSERT INTO bin_counts (item_id, bin_location, counter_count, verifier_count, submitted) VALUES (?, ?, NULL, NULL, 0)', [currentSearchItemId, '']);
+  claimItemWarehouse(currentSearchItemId);
   // Wait for the sync round trip so the list re-renders with the server-confirmed id — a save
   // against a still-local id would silently match nothing once the background sync reassigns it.
   await persist();
@@ -1826,9 +1856,10 @@ async function addBinEntry() {
   renderBinEntries(currentSearchItemId);
   refreshSearchCardStatus();
   setTimeout(() => {
-    const inputs = $$('#scBinEntries [data-be-col="counter_count"]');
+    // Bin Location, not Counter — a quantity can't be typed until the bin is picked.
+    const inputs = $$('#scBinEntries [data-be-bin]');
     const last = inputs[inputs.length - 1];
-    if (last) { last.focus(); last.select(); }
+    if (last) last.focus();
   }, 50);
 }
 
