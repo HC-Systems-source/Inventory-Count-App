@@ -2,6 +2,27 @@
 
 Changes to Item Checker, newest first.
 
+## 2026-12-10: Item Category picker, web bin-entry lock, role-exclusivity guardrail
+
+- **Add/Edit Item form gains a Category picker** (grouped by bin zone: Chandelier, Wall Light, Pendant
+  Light, Floor Lamp, Table Lamp, Ceiling Light). There was previously no way to set Category from the app
+  at all — items always fell back to showing bins from every zone in the Item Search tab's Bin Location
+  suggestions instead of just their own zone (reported: a Wall Light item suggesting Chandelier bins).
+  Category is now also shown on the Item Search card, and included in CSV export/import (template +
+  instructions updated too).
+- Backfilled Category on the 5 real items already in production (matched by SKU code, e.g. `-WALL-` →
+  Wall Lights, `-CHANDL-` → Chandeliers, `-TABLE-` → Table Lamps) via the `/api/sync` endpoint directly.
+- **Web app bin entries are read-only by default**, with an Edit/Done toggle button per entry, so a
+  stray click/scroll can't change an already-submitted Counter/Verifier count or Bin Location — the web
+  app has no Counter/Verifier role lock the way the phone app does. A freshly added entry (via "+ Add new
+  entry") starts unlocked, since it's obviously meant to be typed into right away.
+- **Add Item's Item Name is now optional** (SKU still required) — "+ Add Item" is also used to log an
+  item not yet in the Zoho catalog, sometimes before its name is known. Added a free-text **Notes** field
+  on items, shown on the Item Search card.
+- **Role-exclusivity guardrail at phone login:** a name that has already submitted bin-count data as
+  Counter can no longer log in as Verifier (and vice versa), so one person's identity can't swap roles
+  mid-count. Checked via a direct API call at login time, before the local SQLite db loads.
+
 ## 2026-12-09: Railway deployment, Reserved/For Release tracking, and a bilingual User Guide
 
 - **Deployed to Railway as three isolated services** inside the existing `inventory-subsystem` project
