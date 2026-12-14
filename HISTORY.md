@@ -2,6 +2,29 @@
 
 Changes to Item Checker, newest first.
 
+## 2026-12-14: Faster sync, hardware back button, and a "Create Opening Stock" button
+
+- **Items/bin_counts sync versions split apart** — a bin count save no longer makes every device
+  reload the whole item catalog; `sync_state` now tracks `items_version` and `bin_counts_version`
+  separately, and the client only re-fetches/re-diffs/pushes whichever table actually changed. Updates
+  now send only the fields that changed per row instead of the whole row, fixing a lost-update race
+  between Counter and Verifier saving near-simultaneously. Added gzip compression on the API (the
+  catalog JSON can run ~16MB uncompressed) and skipped rebuilding the "All Items" tab when it isn't on
+  screen.
+- **Android hardware back button**: steps back one level at a time (bin suggestions → modal → search →
+  double-tap-to-exit) instead of Capacitor's default of exiting the app outright.
+- **`zoho-sync.mjs`** (the CLI opening-stock pusher) now continues past a failed item instead of aborting
+  the whole batch, prints a synced/skipped/failed summary, and pushes items with no Purchase Price set
+  in Zoho using a placeholder rate of 1.00 instead of skipping them (Zoho rejects a write outright with a
+  zero rate) — temporary, pending real Purchase Prices being set in Zoho. Its Zoho API code moved into a
+  shared `zoho-client.mjs` module.
+- **New "Create Opening Stock" button** (web app only) — pushes Opening Stock to Zoho via its API
+  directly from the browser, for every item with a submitted bin count, excluding manually-added items
+  and any item with a mismatched bin (the whole item is held out and flagged, not just that one bin).
+  Opens into a dry-run preview — every Zoho lookup runs, nothing is written — showing what's ready to
+  push plus the mismatched/manual/skipped/failed items, before a separate "Push to Zoho" click commits
+  the real write. Backed by a new `/api/create-opening-stock` endpoint on the server.
+
 ## 2026-12-10: Item Category picker, web bin-entry lock, role-exclusivity guardrail
 
 - **Add/Edit Item form gains a Category picker** (grouped by bin zone: Chandelier, Wall Light, Pendant

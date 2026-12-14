@@ -84,6 +84,7 @@
           <button data-export="zoho" class="block w-full border-t border-slate-100 px-4 py-2 text-left hover:bg-slate-100">Zoho Opening Balance (.csv)</button>
         </div>
       </div>
+      <button id="btnCreateOpeningStock" class="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs sm:text-sm font-medium hover:bg-white/20 active:bg-white/30">Create Opening Stock</button>
       <button id="btnAdd" class="hidden rounded-lg bg-white px-3 py-1.5 text-sm font-semibold text-teal-800 hover:bg-teal-50 sm:block">+ Add Item</button>
       <button id="btnSignOut" class="hidden rounded-lg px-2.5 py-1.5 text-xs sm:text-sm font-medium text-teal-50 hover:bg-white/10">Sign out</button>
     </div>
@@ -484,6 +485,30 @@
       <div class="flex shrink-0 gap-2">
         <button type="button" data-close class="rounded-lg px-4 py-2 text-sm hover:bg-slate-100">Close</button>
         <button type="button" id="zohoPreviewDownload" class="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800">Download CSV</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Create Opening Stock (Zoho API): pushes opening stock directly via Zoho's API, unlike the CSV
+     export above which is a file the user uploads by hand. Opens straight into a dry-run preview
+     (every Zoho lookup runs, nothing is written) so what will actually happen is visible before
+     the "Push to Zoho" button below does a real, live write. -->
+<div id="openingStockModal" class="modal-bg fixed inset-0 z-40 hidden items-center justify-center p-4">
+  <div class="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-xl bg-white shadow-xl">
+    <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+      <div>
+        <h2 class="text-lg font-semibold">Create Opening Stock (Zoho)</h2>
+        <p id="osSummary" class="text-sm text-slate-500">Checking…</p>
+      </div>
+      <button type="button" data-close aria-label="Close" class="-mr-2 rounded-lg px-2 text-2xl leading-none text-slate-400 hover:bg-slate-100">×</button>
+    </div>
+    <div id="osBody" class="flex-1 space-y-4 overflow-auto px-5 py-3 text-sm"></div>
+    <div class="flex items-center justify-between gap-3 border-t border-slate-100 px-5 py-3">
+      <p class="text-xs text-slate-400">Excludes manually-added items and any item with a mismatched bin — see the flagged lists above.</p>
+      <div class="flex shrink-0 gap-2">
+        <button type="button" data-close class="rounded-lg px-4 py-2 text-sm hover:bg-slate-100">Close</button>
+        <button type="button" id="osPushBtn" disabled class="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-40">Push to Zoho</button>
       </div>
     </div>
   </div>
@@ -2376,6 +2401,67 @@ function openZohoPreview() {
   openModal('#zohoPreviewModal');
 }
 $('#zohoPreviewDownload').addEventListener('click', () => { exportZohoOpeningBalance(); closeModal('#zohoPreviewModal'); });
+
+// ---------- Create Opening Stock (Zoho API) ----------
+// Server-side equivalent of zoho-sync.mjs, triggered from the web app instead of a terminal.
+// commit=false asks the server to do every Zoho lookup but skip the actual write, so this can
+// show an accurate preview before "Push to Zoho" below does a real, live write to Zoho.
+async function fetchOpeningStockPreview(commit) {
+  return apiFetch('/api/create-opening-stock', { method: 'POST', body: JSON.stringify({ commit }) });
+}
+function openingStockSection(title, rows, renderRow) {
+  if (!rows.length) return '';
+  return `<div>
+    <h3 class="mb-1 font-semibold text-slate-700">${esc(title)} (${fmt(rows.length)})</h3>
+    <ul class="space-y-1 rounded-lg bg-slate-50 p-2 text-xs">${rows.map(renderRow).join('')}</ul>
+  </div>`;
+}
+function renderOpeningStockResult(result) {
+  const parts = [`${fmt(result.synced.length)} item${result.synced.length === 1 ? '' : 's'} ${result.committed ? 'pushed to Zoho' : 'ready to push'}`];
+  if (result.mismatched.length) parts.push(`${fmt(result.mismatched.length)} mismatched — excluded`);
+  if (result.manual.length) parts.push(`${fmt(result.manual.length)} manual — excluded`);
+  if (result.skipped.length) parts.push(`${fmt(result.skipped.length)} skipped`);
+  if (result.failed.length) parts.push(`${fmt(result.failed.length)} failed`);
+  $('#osSummary').textContent = parts.join(' · ');
+
+  const body = [
+    openingStockSection(result.committed ? 'Pushed' : 'Ready to push', result.synced, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — qty ${fmt(r.qty)}${r.placeholderRate ? ' <span class="text-amber-600">(no Purchase Price in Zoho — used placeholder rate 1.00)</span>' : ''}</li>`),
+    openingStockSection('Mismatched — excluded', result.mismatched, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${r.bins.map((b) => `${esc(b.bin_location)}: Counter ${b.counter_count ?? '—'} / Verifier ${b.verifier_count ?? '—'}`).join(', ')}</li>`),
+    openingStockSection('Manual items — excluded', result.manual, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span></li>`),
+    openingStockSection('Skipped', result.skipped, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${esc(r.reason)}</li>`),
+    openingStockSection('Failed', result.failed, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${esc(r.error)}</li>`),
+  ].join('');
+  $('#osBody').innerHTML = body || '<p class="text-slate-500">Nothing to sync — no submitted, matched, non-manual items found.</p>';
+}
+async function openCreateOpeningStock() {
+  $('#osSummary').textContent = 'Checking…';
+  $('#osBody').innerHTML = '';
+  $('#osPushBtn').disabled = true;
+  $('#osPushBtn').textContent = 'Push to Zoho';
+  openModal('#openingStockModal');
+  try {
+    const result = await fetchOpeningStockPreview(false);
+    renderOpeningStockResult(result);
+    $('#osPushBtn').disabled = result.synced.length === 0;
+  } catch (ex) {
+    $('#osSummary').textContent = `Could not check: ${ex.message}`;
+  }
+}
+$('#btnCreateOpeningStock').addEventListener('click', openCreateOpeningStock);
+$('#osPushBtn').addEventListener('click', async () => {
+  $('#osPushBtn').disabled = true;
+  $('#osPushBtn').textContent = 'Pushing…';
+  try {
+    const result = await fetchOpeningStockPreview(true);
+    renderOpeningStockResult(result);
+    $('#osPushBtn').textContent = 'Done';
+    toast(`Pushed opening stock for ${fmt(result.synced.length)} item${result.synced.length === 1 ? '' : 's'} to Zoho.`);
+  } catch (ex) {
+    toast(`Could not push to Zoho: ${ex.message}`, 'error');
+    $('#osPushBtn').disabled = false;
+    $('#osPushBtn').textContent = 'Push to Zoho';
+  }
+});
 function exportAs(kind) {
   $('#exportMenu').classList.add('hidden');
   const name = `ItemChecker_${today()}`;
@@ -2682,6 +2768,7 @@ async function init() {
     $('#btnDownloadApk').classList.add('hidden');
     $('#btnImport').classList.add('hidden');
     $('#btnExport').parentElement.classList.add('hidden');
+    $('#btnCreateOpeningStock').classList.add('hidden');
     // "All Items" renders every item in the catalog (tens of thousands of rows) with no pagination —
     // genuinely heavy on a phone's WebView, and the counting workflow never needs it: Item Search's
     // own SKU/name search already covers finding an item without scanning its barcode.

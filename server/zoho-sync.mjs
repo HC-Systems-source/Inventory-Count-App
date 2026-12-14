@@ -7,6 +7,7 @@
 //   node zoho-sync.mjs --sku=HC-ABC-123  # dry run, one item
 //   node zoho-sync.mjs --sku=HC-ABC-123 --commit   # actually write that one item to Zoho
 import { readFileSync } from 'node:fs';
+import { createZohoClient } from './zoho-client.mjs';
 
 function loadEnv() {
   try {
@@ -19,40 +20,11 @@ function loadEnv() {
 }
 loadEnv();
 
-const {
-  ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET, ZOHO_REFRESH_TOKEN, ZOHO_ORG_ID,
-  ZOHO_API_DOMAIN = 'https://www.zohoapis.com', ZOHO_ACCOUNTS_DOMAIN = 'https://accounts.zoho.com',
-} = process.env;
 const APP_API_BASE_URL = process.env.APP_API_BASE_URL || 'http://localhost:54330';
 const APP_ACCESS_CODE = process.env.APP_ACCESS_CODE || 'test-code-123';
 
 const COMMIT = process.argv.includes('--commit');
 const ONLY_SKU = (process.argv.find((a) => a.startsWith('--sku=')) || '').slice(6) || null;
-
-async function getAccessToken() {
-  const res = await fetch(`${ZOHO_ACCOUNTS_DOMAIN}/oauth/v2/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      refresh_token: ZOHO_REFRESH_TOKEN, client_id: ZOHO_CLIENT_ID,
-      client_secret: ZOHO_CLIENT_SECRET, grant_type: 'refresh_token',
-    }),
-  });
-  const json = await res.json();
-  if (!json.access_token) throw new Error(`Zoho auth failed: ${JSON.stringify(json)}`);
-  return json.access_token;
-}
-
-async function zoho(token, path, opts = {}) {
-  const url = `${ZOHO_API_DOMAIN}${path}${path.includes('?') ? '&' : '?'}organization_id=${ZOHO_ORG_ID}`;
-  const res = await fetch(url, {
-    ...opts,
-    headers: { Authorization: `Zoho-oauthtoken ${token}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
-  });
-  const json = await res.json();
-  if (json.code !== 0) throw new Error(`Zoho API error on ${path}: ${JSON.stringify(json)}`);
-  return json;
-}
 
 async function appApi(path) {
   const res = await fetch(`${APP_API_BASE_URL}${path}`, { headers: { Authorization: `Bearer ${APP_ACCESS_CODE}` } });
@@ -61,7 +33,7 @@ async function appApi(path) {
 }
 
 async function main() {
-  const token = await getAccessToken();
+  const zoho = createZohoClient();
 
   const items = await appApi('/api/items');
   const binCounts = await appApi('/api/bin_counts');
@@ -78,36 +50,6 @@ async function main() {
   }
   if (byItem.size === 0) { console.log('Nothing to sync (no submitted bin counts match).'); return; }
 
-  // Caches so a 100-item run doesn't refetch Zoho's warehouse/bin lists over and over.
-  const locationCache = new Map(); // warehouse name -> location_id
-  const storageCacheByLocation = new Map(); // location_id -> Map(bin name -> storage_id)
-
-  async function resolveLocationId(warehouseName) {
-    if (locationCache.size === 0) {
-      const { locations } = await zoho(token, '/inventory/v1/locations');
-      for (const loc of locations) locationCache.set(loc.location_name, loc.location_id);
-    }
-    return locationCache.get(warehouseName);
-  }
-
-  async function resolveStorageId(locationId, binName) {
-    if (!storageCacheByLocation.has(locationId)) {
-      // A warehouse can have hundreds of bins (ours has 265+ under HC WH3 BAESA) — the API caps
-      // each page at 200, so a single unpaginated call silently misses later zones (e.g. Table Lamp).
-      const map = new Map();
-      let page = 1, hasMore = true;
-      while (hasMore) {
-        const { storage_locations, page_context } = await zoho(
-          token, `/inventory/v1/storagelocations?location_id=${locationId}&per_page=200&page=${page}`);
-        for (const s of storage_locations) map.set(s.name, s.storage_id);
-        hasMore = page_context.has_more_page;
-        page += 1;
-      }
-      storageCacheByLocation.set(locationId, map);
-    }
-    return storageCacheByLocation.get(locationId).get(binName);
-  }
-
   // Tallied across the whole batch so a real run ends with one clear summary instead of just a wall
   // of per-item logs — important once this runs unattended over thousands of items.
   const summary = { synced: 0, skipped: 0, failed: 0 };
@@ -115,16 +57,15 @@ async function main() {
   for (const { item, bins } of byItem.values()) {
     console.log(`\n=== ${item.item_name} (${item.sku}) ===`);
     try {
-      const found = await zoho(token, `/inventory/v1/items?sku=${encodeURIComponent(item.sku)}`);
-      const zItem = found.items?.[0];
+      const zItem = await zoho.findItemBySku(item.sku);
       if (!zItem) { console.log('  SKIP — SKU not found in Zoho.'); summary.skipped++; continue; }
 
-      const locationId = await resolveLocationId(item.warehouse);
+      const locationId = await zoho.resolveLocationId(item.warehouse);
       if (!locationId) { console.log(`  SKIP — warehouse "${item.warehouse}" not found in Zoho locations.`); summary.skipped++; continue; }
 
       const storages = [];
       for (const b of bins) {
-        const storageId = await resolveStorageId(locationId, b.bin_location);
+        const storageId = await zoho.resolveStorageId(locationId, b.bin_location);
         if (!storageId) { console.log(`  SKIP bin "${b.bin_location}" — not found under this warehouse in Zoho.`); continue; }
         storages.push({ storage_id: storageId, in_quantity: String(b.verifier_count) });
       }
@@ -140,18 +81,16 @@ async function main() {
       const zohoRate = Number(zItem.purchase_rate) || 0;
       const rate = zohoRate > 0 ? zohoRate : 1;
       if (zohoRate <= 0) console.log('  No Purchase Price set on this item in Zoho — using placeholder rate 1.00.');
-      const body = { locations: [{ location_id: locationId, initial_stock: String(item.physical_stock), initial_stock_rate: String(rate), storages }] };
       console.log(`  Zoho item_id: ${zItem.item_id}`);
       console.log(`  PUT /variants/${zItem.item_id}/openingstock`);
-      console.log('  Body:', JSON.stringify(body, null, 2));
 
       if (COMMIT) {
-        const result = await zoho(token, `/inventory/v1/variants/${zItem.item_id}/openingstock`, {
-          method: 'PUT', body: JSON.stringify(body),
-        });
+        const { body, result } = await zoho.pushOpeningStock(zItem.item_id, { locationId, initialStock: item.physical_stock, rate, storages });
+        console.log('  Body:', JSON.stringify(body, null, 2));
         console.log('  ->', result.message);
         summary.synced++;
       } else {
+        console.log('  Body:', JSON.stringify({ locations: [{ location_id: locationId, initial_stock: String(item.physical_stock), initial_stock_rate: String(rate), storages }] }, null, 2));
         console.log('  (dry run — rerun with --commit to actually push this to Zoho)');
         summary.synced++;
       }

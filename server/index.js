@@ -3,6 +3,7 @@ import compression from 'compression';
 import cors from 'cors';
 import express from 'express';
 import { pool } from './db.js';
+import { createZohoClient } from './zoho-client.mjs';
 
 const PORT = process.env.PORT || 3000;
 const ACCESS_CODE = process.env.ACCESS_CODE;
@@ -106,6 +107,66 @@ app.post('/api/sync', async (req, res, next) => {
   } finally {
     client.release();
   }
+});
+
+// Pushes Opening Stock to Zoho for every item with at least one submitted bin count, EXCEPT:
+// manually-added items (source = 'manual' — not from the official Zoho/CSV catalog, so there's
+// nothing in Zoho to match by SKU) and any item with a submitted bin where Counter and Verifier
+// disagree (the whole item is held out, not just that one bin — a silent partial push would be
+// more confusing than an explicit flag). commit=false (the default) does every Zoho lookup but
+// skips the actual openingstock write, so the web app can show an accurate preview before the
+// user commits to a real, live write to Zoho.
+app.post('/api/create-opening-stock', async (req, res, next) => {
+  const commit = req.body?.commit === true;
+  try {
+    const { rows } = await pool.query(`
+      select i.id, i.item_name, i.sku, i.warehouse, i.physical_stock, i.source,
+             json_agg(json_build_object('bin_location', bc.bin_location, 'counter_count', bc.counter_count, 'verifier_count', bc.verifier_count)) as bins
+      from items i
+      join bin_counts bc on bc.item_id = i.id and bc.submitted = 1
+      group by i.id, i.item_name, i.sku, i.warehouse, i.physical_stock, i.source
+      order by i.item_name
+    `);
+
+    const result = { synced: [], mismatched: [], manual: [], skipped: [], failed: [] };
+    const zoho = createZohoClient();
+
+    for (const item of rows) {
+      const tag = { sku: item.sku, item_name: item.item_name };
+      if (item.source === 'manual') { result.manual.push(tag); continue; }
+
+      const hasMismatch = item.bins.some(
+        (b) => b.counter_count == null || b.verifier_count == null || b.counter_count !== b.verifier_count);
+      if (hasMismatch) { result.mismatched.push({ ...tag, bins: item.bins }); continue; }
+
+      try {
+        const zItem = await zoho.findItemBySku(item.sku);
+        if (!zItem) { result.skipped.push({ ...tag, reason: 'SKU not found in Zoho.' }); continue; }
+
+        const locationId = await zoho.resolveLocationId(item.warehouse);
+        if (!locationId) { result.skipped.push({ ...tag, reason: `Warehouse "${item.warehouse}" not found in Zoho.` }); continue; }
+
+        const storages = [];
+        for (const b of item.bins) {
+          const storageId = await zoho.resolveStorageId(locationId, b.bin_location);
+          if (storageId) storages.push({ storage_id: storageId, in_quantity: String(b.verifier_count) });
+        }
+        if (!storages.length) { result.skipped.push({ ...tag, reason: 'No resolvable bins in Zoho.' }); continue; }
+
+        // Same placeholder-rate workaround as zoho-sync.mjs (TEMPORARY, see there) — Zoho rejects
+        // the write outright when the item has no Purchase Price on file.
+        const zohoRate = Number(zItem.purchase_rate) || 0;
+        const rate = zohoRate > 0 ? zohoRate : 1;
+
+        if (commit) await zoho.pushOpeningStock(zItem.item_id, { locationId, initialStock: item.physical_stock, rate, storages });
+        result.synced.push({ ...tag, qty: item.physical_stock, placeholderRate: zohoRate <= 0 });
+      } catch (ex) {
+        result.failed.push({ ...tag, error: ex.message });
+      }
+    }
+
+    res.json({ ...result, committed: commit });
+  } catch (ex) { next(ex); }
 });
 
 app.use((req, res) => res.status(404).json({ error: 'Not found.' }));
