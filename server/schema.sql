@@ -94,17 +94,29 @@ drop trigger if exists bin_counts_sync_physical_stock on bin_counts;
 create trigger bin_counts_sync_physical_stock after insert or update or delete on bin_counts
   for each row execute function bin_counts_sync_physical_stock();
 
--- Change counter: the app polls this one number to know when to reload the list.
+-- Change counters: the app polls these to know when to reload. Split in two (2026-12-14) so a bin
+-- count save — constant during an actual physical count — only makes every connected device reload
+-- the small bin_counts table, not the whole (tens-of-thousands-of-rows) item catalog every time.
+-- `version` is kept and still bumped by both for any old client still reading it.
 create table if not exists sync_state (
   id      int    primary key default 1 check (id = 1),
   version bigint not null default 0
 );
 insert into sync_state (id, version) values (1, 0) on conflict (id) do nothing;
+alter table sync_state add column if not exists items_version bigint not null default 0;
+alter table sync_state add column if not exists bin_counts_version bigint not null default 0;
 
 create or replace function items_bump_version() returns trigger
 language plpgsql as $$
 begin
-  update sync_state set version = version + 1 where id = 1;
+  update sync_state set version = version + 1, items_version = items_version + 1 where id = 1;
+  return null;
+end $$;
+
+create or replace function bin_counts_bump_version() returns trigger
+language plpgsql as $$
+begin
+  update sync_state set version = version + 1, bin_counts_version = bin_counts_version + 1 where id = 1;
   return null;
 end $$;
 
@@ -114,4 +126,4 @@ create trigger items_bump_version after insert or update or delete on items
 
 drop trigger if exists bin_counts_bump_version on bin_counts;
 create trigger bin_counts_bump_version after insert or update or delete on bin_counts
-  for each statement execute function items_bump_version();
+  for each statement execute function bin_counts_bump_version();

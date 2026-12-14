@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import compression from 'compression';
 import cors from 'cors';
 import express from 'express';
 import { pool } from './db.js';
@@ -14,6 +15,10 @@ const BC_FIELDS = ['item_id', 'bin_location', 'counter_count', 'verifier_count',
 
 const app = express();
 app.use(cors()); // allow all origins; the access code is the real gate
+// The item catalog can run into the tens of thousands of rows (~16MB uncompressed as JSON) — gzip
+// shrinks that by roughly 85-90% over the wire, which matters a lot more than the trivial CPU cost
+// here given how many devices may be polling/pulling at once.
+app.use(compression());
 app.use(express.json({ limit: '5mb' }));
 
 app.get('/health', (req, res) => res.json({ ok: true }));
@@ -25,10 +30,12 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
+// Two independent counters (see schema.sql) so a device only has to reload whichever of the two
+// tables actually changed, instead of always refetching the whole item catalog too.
 app.get('/api/version', async (req, res, next) => {
   try {
-    const { rows } = await pool.query('select version from sync_state where id = 1');
-    res.json({ version: rows[0]?.version ?? 0 });
+    const { rows } = await pool.query('select items_version, bin_counts_version from sync_state where id = 1');
+    res.json({ items_version: rows[0]?.items_version ?? 0, bin_counts_version: rows[0]?.bin_counts_version ?? 0 });
   } catch (ex) { next(ex); }
 });
 
@@ -55,10 +62,16 @@ app.post('/api/sync', async (req, res, next) => {
   try {
     await client.query('begin');
     if (deletes.length) await client.query('delete from items where id = any($1::bigint[])', [deletes]);
+    // An update only carries whichever fields the client actually changed (see pushChanges() in
+    // ItemChecker.html) — never assume every WRITE_FIELDS/BC_FIELDS entry is present. Writing the
+    // full row unconditionally here would silently resurrect this exact bug server-side even with a
+    // client that already sends partial updates.
     for (const u of updates) {
+      const fields = WRITE_FIELDS.filter((f) => f in u);
+      if (!fields.length) continue;
       await client.query(
-        `update items set ${WRITE_FIELDS.map((f, i) => `${f} = $${i + 2}`).join(', ')} where id = $1`,
-        [u.id, ...WRITE_FIELDS.map((f) => u[f])],
+        `update items set ${fields.map((f, i) => `${f} = $${i + 2}`).join(', ')} where id = $1`,
+        [u.id, ...fields.map((f) => u[f])],
       );
     }
     for (const r of inserts) {
@@ -70,9 +83,11 @@ app.post('/api/sync', async (req, res, next) => {
 
     if (bcDeletes.length) await client.query('delete from bin_counts where id = any($1::bigint[])', [bcDeletes]);
     for (const u of bcUpdates) {
+      const fields = BC_FIELDS.filter((f) => f in u);
+      if (!fields.length) continue;
       await client.query(
-        `update bin_counts set ${BC_FIELDS.map((f, i) => `${f} = $${i + 2}`).join(', ')} where id = $1`,
-        [u.id, ...BC_FIELDS.map((f) => u[f])],
+        `update bin_counts set ${fields.map((f, i) => `${f} = $${i + 2}`).join(', ')} where id = $1`,
+        [u.id, ...fields.map((f) => u[f])],
       );
     }
     for (const r of bcInserts) {

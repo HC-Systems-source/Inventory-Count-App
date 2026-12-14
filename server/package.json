@@ -4,9 +4,14 @@
   "type": "module",
   "version": "1.0.0",
   "description": "Shared-list API for Item Checker (Android app / ItemChecker.html), deployed on Railway.",
-  "engines": { "node": ">=18" },
-  "scripts": { "start": "node index.js" },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node index.js"
+  },
   "dependencies": {
+    "compression": "^1.8.2",
     "cors": "^2.8.5",
     "express": "^4.19.2",
     "pg": "^8.13.1"

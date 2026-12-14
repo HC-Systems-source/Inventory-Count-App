@@ -525,8 +525,13 @@
   </form>
 </div>
 
-<!-- Blocks input while a change is being saved online -->
-<div id="savingOverlay" class="fixed inset-0 z-[60] hidden cursor-wait">
+<!-- A save now takes a few seconds end to end (a real network round trip to Railway — slower still
+     on weak mobile signal), and used to block every tap/keystroke on screen for that whole window,
+     which read as the app "lagging" on every single save. The sync queue (ensureSynced/runSyncOnce)
+     already folds a new edit arriving mid-save into the next push correctly (see its own comment),
+     so nothing here actually depends on input being blocked — pointer-events-none lets the user keep
+     typing/tapping immediately while this stays purely an informational status toast. -->
+<div id="savingOverlay" class="pointer-events-none fixed inset-0 z-[60] hidden">
   <div class="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-lg bg-slate-800 px-4 py-2 text-sm text-white shadow-lg">Saving…</div>
 </div>
 
@@ -746,7 +751,9 @@ ORDER BY i.item_name, bc.bin_location;`],
 
 let SQL, db;
 // snapshot/bcSnapshot: id -> FIELDS/BC_FIELDS values as last loaded from the server; local edits are diffed against them.
-const sync = { snapshot: new Map(), bcSnapshot: new Map(), version: null, dirty: false, online: true };
+// itemsVersion/binCountsVersion are tracked separately so a bin count save (constant during an actual
+// count) never has to reload the whole item catalog too — see pull().
+const sync = { snapshot: new Map(), bcSnapshot: new Map(), itemsVersion: null, binCountsVersion: null, dirty: false, online: true };
 let syncInFlight = null; // the one sync run currently in progress, if any — see ensureSynced()
 const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes'];
 const BC_FIELDS = ['item_id', 'bin_location', 'counter_count', 'verifier_count', 'counter_name', 'verifier_name', 'commitment_type', 'commitment_qty', 'commitment_ref', 'commitment_notes', 'submitted'];
@@ -836,7 +843,20 @@ function query(sql, params = []) {
     return rows;
   } finally { st.free(); }
 }
-function exec(sql, params = []) { db.run(sql, params); }
+// Tracks which table(s) a local write touched since the last confirmed-synced snapshot, so
+// pushChanges() can skip scanning/diffing a whole table (items: tens of thousands of rows at full
+// catalog scale) when nothing in it actually changed — see pushChanges() and reloadItems/
+// reloadBinCounts/loadAll, which clear these once sync.snapshot/bcSnapshot catch up to a write.
+const tablesDirty = { items: false, binCounts: false };
+function exec(sql, params = []) {
+  db.run(sql, params);
+  // A conditional UPDATE (e.g. claimItemWarehouse's "only if it doesn't already match") can run and
+  // touch 0 rows — getRowsModified() keeps that from marking the table dirty, and forcing a pointless
+  // full-table diff on the next save, when nothing it contains actually changed.
+  if (db.getRowsModified() === 0) return;
+  if (sql.includes('items')) tablesDirty.items = true;
+  if (sql.includes('bin_counts')) tablesDirty.binCounts = true;
+}
 
 // Creates the tables, and upgrades databases made before the ItemRef / Warehouse / Bin / Verifier columns existed.
 function ensureSchema(d) {
@@ -904,8 +924,8 @@ async function apiFetch(path, opts = {}) {
   return res.status === 204 ? null : res.json();
 }
 async function fetchVersion() {
-  const { version } = await apiFetch('/api/version');
-  return version;
+  const { items_version, bin_counts_version } = await apiFetch('/api/version');
+  return { itemsVersion: items_version, binCountsVersion: bin_counts_version };
 }
 async function fetchItems() {
   const rows = await apiFetch('/api/items');
@@ -924,54 +944,126 @@ async function fetchBinCounts() {
   }
   return rows;
 }
-function loadRows(rows, bcRows) {
+function snapshotOf(rows, fields) {
+  return new Map(rows.map((r) => [r.id, fields.map((f) => r[f])]));
+}
+function insertItemRows(target, rows) {
+  const st = target.prepare(`INSERT INTO items (id, ${FIELDS.join(', ')}, created_at, updated_at) VALUES (${Array(FIELDS.length + 3).fill('?').join(',')})`);
+  for (const r of rows) st.run([r.id, ...FIELDS.map((f) => r[f]), localTime(r.created_at), localTime(r.updated_at)]);
+  st.free();
+}
+function insertBinCountRows(target, bcRows) {
+  const bst = target.prepare(`INSERT INTO bin_counts (id, ${BC_FIELDS.join(', ')}, created_at, updated_at) VALUES (${Array(BC_FIELDS.length + 3).fill('?').join(',')})`);
+  for (const r of bcRows) bst.run([r.id, ...BC_FIELDS.map((f) => r[f]), localTime(r.created_at), localTime(r.updated_at)]);
+  bst.free();
+}
+// First load of the session only (db is still null) — everything else reloads just the one table
+// that actually changed, see reloadItems/reloadBinCounts below.
+function loadAll(rows, bcRows) {
   const nd = new SQL.Database();
   ensureSchema(nd);
   nd.exec('BEGIN');
-  const st = nd.prepare(`INSERT INTO items (id, ${FIELDS.join(', ')}, created_at, updated_at) VALUES (${Array(FIELDS.length + 3).fill('?').join(',')})`);
-  for (const r of rows) st.run([r.id, ...FIELDS.map((f) => r[f]), localTime(r.created_at), localTime(r.updated_at)]);
-  st.free();
-  const bst = nd.prepare(`INSERT INTO bin_counts (id, ${BC_FIELDS.join(', ')}, created_at, updated_at) VALUES (${Array(BC_FIELDS.length + 3).fill('?').join(',')})`);
-  for (const r of bcRows) bst.run([r.id, ...BC_FIELDS.map((f) => r[f]), localTime(r.created_at), localTime(r.updated_at)]);
-  bst.free();
+  insertItemRows(nd, rows);
+  insertBinCountRows(nd, bcRows);
   nd.exec('COMMIT');
   if (db) db.close();
   db = nd;
-  sync.snapshot = new Map(rows.map((r) => [r.id, FIELDS.map((f) => r[f])]));
-  sync.bcSnapshot = new Map(bcRows.map((r) => [r.id, BC_FIELDS.map((f) => r[f])]));
+  sync.snapshot = snapshotOf(rows, FIELDS);
+  sync.bcSnapshot = snapshotOf(bcRows, BC_FIELDS);
+  tablesDirty.items = false;
+  tablesDirty.binCounts = false;
+}
+// Replaces just the items table's contents in the already-open db — items_version changes rarely
+// once the catalog's imported (an Add/Edit Item save, a re-import, a Category fix), unlike bin_counts
+// which changes constantly while people are actively counting.
+function reloadItems(rows) {
+  // bin_counts.item_id is ON DELETE CASCADE against items — without turning that off here, clearing
+  // and refilling the items table would wipe out every bin count along with it before the re-insert
+  // below puts the (same) item rows back.
+  db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec('BEGIN');
+  db.exec('DELETE FROM items');
+  insertItemRows(db, rows);
+  db.exec('COMMIT');
+  db.exec('PRAGMA foreign_keys = ON;');
+  sync.snapshot = snapshotOf(rows, FIELDS);
+  tablesDirty.items = false;
+}
+// Replaces just the bin_counts table's contents — the hot path while a count is actually underway.
+function reloadBinCounts(bcRows) {
+  db.exec('BEGIN');
+  db.exec('DELETE FROM bin_counts');
+  insertBinCountRows(db, bcRows);
+  db.exec('COMMIT');
+  sync.bcSnapshot = snapshotOf(bcRows, BC_FIELDS);
+  tablesDirty.binCounts = false;
 }
 async function pull() {
   const v = await fetchVersion();
-  const rows = await fetchItems();
-  const bcRows = await fetchBinCounts();
-  if (sync.dirty) return; // a local edit arrived meanwhile; saveOnline() pushes it, then reloads
-  loadRows(rows, bcRows);
-  sync.version = v;
+  if (!db) {
+    // Very first load this session — need both tables regardless of what each version number says.
+    const rows = await fetchItems();
+    const bcRows = await fetchBinCounts();
+    if (sync.dirty) return; // a local edit arrived meanwhile; saveOnline() pushes it, then reloads
+    loadAll(rows, bcRows);
+  } else {
+    const needItems = v.itemsVersion !== sync.itemsVersion;
+    const needBinCounts = v.binCountsVersion !== sync.binCountsVersion;
+    const [rows, bcRows] = await Promise.all([
+      needItems ? fetchItems() : null,
+      needBinCounts ? fetchBinCounts() : null,
+    ]);
+    if (sync.dirty) return;
+    if (rows) reloadItems(rows);
+    if (bcRows) reloadBinCounts(bcRows);
+  }
+  sync.itemsVersion = v.itemsVersion;
+  sync.binCountsVersion = v.binCountsVersion;
 }
 async function pushChanges() {
+  // Skip scanning/diffing a whole table when nothing in it changed since the last synced snapshot —
+  // at full catalog scale (tens of thousands of items), diffing every row on every single bin-count
+  // save (which never touches items) was the dominant cost of a save, dwarfing the actual network
+  // round trip. tablesDirty only clears once sync.snapshot/bcSnapshot are confirmed caught up (see
+  // loadAll/reloadItems/reloadBinCounts), so a failed push here leaves it set for the next attempt.
+  // Only the fields that actually changed locally (vs. the last-pulled snapshot) are sent for an
+  // update — NOT the whole row. A bin_counts row is shared by two different people (Counter and
+  // Verifier); each device's local copy of the OTHER person's field can be a few seconds stale. If a
+  // save sent every field unconditionally, whichever device's save happened to land last would
+  // silently overwrite the other's just-saved value with its own stale copy — a lost-update race
+  // confirmed to happen on effectively every near-simultaneous Counter+Verifier save. Sending only
+  // the changed fields means a save can never clobber a field it never touched.
   const inserts = [], updates = [], seen = new Set();
-  for (const r of query(`SELECT id, ${FIELDS.join(', ')} FROM items`)) {
-    const row = Object.fromEntries(FIELDS.map((f) => [f, r[f]]));
-    const old = sync.snapshot.get(r.id);
-    if (!old) inserts.push(row);
-    else {
-      seen.add(r.id);
-      if (FIELDS.some((f, i) => old[i] !== r[f])) updates.push({ id: r.id, ...row });
+  if (tablesDirty.items) {
+    for (const r of query(`SELECT id, ${FIELDS.join(', ')} FROM items`)) {
+      const row = Object.fromEntries(FIELDS.map((f) => [f, r[f]]));
+      const old = sync.snapshot.get(r.id);
+      if (!old) inserts.push(row);
+      else {
+        seen.add(r.id);
+        const changed = {};
+        FIELDS.forEach((f, i) => { if (old[i] !== r[f]) changed[f] = r[f]; });
+        if (Object.keys(changed).length) updates.push({ id: r.id, ...changed });
+      }
     }
   }
-  const deletes = [...sync.snapshot.keys()].filter((id) => !seen.has(id));
+  const deletes = tablesDirty.items ? [...sync.snapshot.keys()].filter((id) => !seen.has(id)) : [];
 
   const bcInserts = [], bcUpdates = [], bcSeen = new Set();
-  for (const r of query(`SELECT id, ${BC_FIELDS.join(', ')} FROM bin_counts`)) {
-    const row = Object.fromEntries(BC_FIELDS.map((f) => [f, r[f]]));
-    const old = sync.bcSnapshot.get(r.id);
-    if (!old) bcInserts.push(row);
-    else {
-      bcSeen.add(r.id);
-      if (BC_FIELDS.some((f, i) => old[i] !== r[f])) bcUpdates.push({ id: r.id, ...row });
+  if (tablesDirty.binCounts) {
+    for (const r of query(`SELECT id, ${BC_FIELDS.join(', ')} FROM bin_counts`)) {
+      const row = Object.fromEntries(BC_FIELDS.map((f) => [f, r[f]]));
+      const old = sync.bcSnapshot.get(r.id);
+      if (!old) bcInserts.push(row);
+      else {
+        bcSeen.add(r.id);
+        const changed = {};
+        BC_FIELDS.forEach((f, i) => { if (old[i] !== r[f]) changed[f] = r[f]; });
+        if (Object.keys(changed).length) bcUpdates.push({ id: r.id, ...changed });
+      }
     }
   }
-  const bcDeletes = [...sync.bcSnapshot.keys()].filter((id) => !bcSeen.has(id));
+  const bcDeletes = tablesDirty.binCounts ? [...sync.bcSnapshot.keys()].filter((id) => !bcSeen.has(id)) : [];
 
   if (deletes.length || updates.length || inserts.length || bcDeletes.length || bcUpdates.length || bcInserts.length) {
     await apiFetch('/api/sync', { method: 'POST', body: JSON.stringify({ deletes, updates, inserts, bcDeletes, bcUpdates, bcInserts }) });
@@ -999,7 +1091,9 @@ async function runSyncOnce() {
     } else {
       const v = await fetchVersion();
       setOnline(true);
-      if (v !== sync.version) { await pull(); if (!sync.dirty) render(); }
+      if (v.itemsVersion !== sync.itemsVersion || v.binCountsVersion !== sync.binCountsVersion) {
+        await pull(); if (!sync.dirty) render();
+      }
     }
   } catch (ex) {
     if (pushing) toast(`Could not save online: ${ex.message}. Reloading the latest data.`, 'error');
@@ -1231,53 +1325,62 @@ function binBreakdownHtml(itemId, physicalStock) {
     </table>`;
 }
 
+// The "All Items" tab's stat tiles/table/list are the only things that need a full scan+sort over
+// every item (tens of thousands of rows at full catalog scale) — skip rebuilding them whenever that
+// tab isn't the one on screen (e.g. while counting on the Item Search tab), since showTab('items')
+// always calls render() fresh the moment the user actually switches to it. This is what makes a
+// single bin-count save fast even at full catalog size: it no longer pays for a screen nobody is
+// looking at.
 function render() {
-  const t = totals();
-  $('#statTotal').textContent = fmt(t.total);
-  $('#statBinsToCount').textContent = fmt(t.bins_to_count);
-  $('#statPhysical').textContent = fmt(t.physical);
-  $('#statToCount').textContent = fmt(t.to_count);
-  $('#statMismatch').textContent = fmt(t.mismatch);
-  $('#statManual').textContent = fmt(t.manual);
+  if (!$('#tab-items').classList.contains('hidden')) {
+    const t = totals();
+    $('#statTotal').textContent = fmt(t.total);
+    $('#statBinsToCount').textContent = fmt(t.bins_to_count);
+    $('#statPhysical').textContent = fmt(t.physical);
+    $('#statToCount').textContent = fmt(t.to_count);
+    $('#statMismatch').textContent = fmt(t.mismatch);
+    $('#statManual').textContent = fmt(t.manual);
 
-  const rows = listItems();
-  $('#rowCount').textContent = `Showing ${fmt(rows.length)} of ${fmt(t.total)}`;
-  // Only the layout that fits the screen is filled: a table on wide screens, a list on phones.
-  const wide = WIDE.matches;
-  $('#itemTable').classList.toggle('hidden', !wide);
-  $('#itemList').classList.toggle('hidden', wide);
-  $('#itemRows').innerHTML = !wide ? '' : rows.map((r) => `
-    <tr data-open="${r.id}" class="cursor-pointer ${r.active ? '' : 'text-slate-400'} ${r.id === expandedItemId ? 'bg-teal-50 ring-1 ring-inset ring-teal-300' : 'hover:bg-slate-50'}">
-      <td class="px-4 py-2.5 font-medium ${r.active ? 'text-slate-800' : ''}">${esc(r.item_name)}</td>
-      <td class="px-4 py-2.5 font-mono text-xs">${esc(r.sku)}</td>
-      <td class="px-4 py-2.5 text-xs">${r.item_ref ? esc(r.item_ref) : '<span class="text-slate-300">—</span>'}</td>
-    </tr>${r.id === expandedItemId ? `<tr><td colspan="3" class="p-0">${binBreakdownHtml(r.id, r.physical_stock)}</td></tr>` : ''}`).join('');
-  $('#itemList').innerHTML = wide ? '' : rows.map((r) => `
-    <li><button type="button" data-open="${r.id}" class="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-slate-100 ${r.active ? '' : 'opacity-50'}">
-      <span class="min-w-0 flex-1">
-        <span class="line-clamp-2 block font-medium text-slate-800">${esc(r.item_name)}</span>
-        <span class="mt-0.5 block break-all font-mono text-xs text-slate-500">${esc(r.sku)}</span>
-        <span class="block break-all text-xs text-slate-500">Ref: ${r.item_ref ? esc(r.item_ref) : '—'}</span>
-      </span>
-      <span class="text-xl text-slate-300">›</span>
-    </button></li>`).join('');
+    const rows = listItems();
+    $('#rowCount').textContent = `Showing ${fmt(rows.length)} of ${fmt(t.total)}`;
+    // Only the layout that fits the screen is filled: a table on wide screens, a list on phones.
+    const wide = WIDE.matches;
+    $('#itemTable').classList.toggle('hidden', !wide);
+    $('#itemList').classList.toggle('hidden', wide);
+    $('#itemRows').innerHTML = !wide ? '' : rows.map((r) => `
+      <tr data-open="${r.id}" class="cursor-pointer ${r.active ? '' : 'text-slate-400'} ${r.id === expandedItemId ? 'bg-teal-50 ring-1 ring-inset ring-teal-300' : 'hover:bg-slate-50'}">
+        <td class="px-4 py-2.5 font-medium ${r.active ? 'text-slate-800' : ''}">${esc(r.item_name)}</td>
+        <td class="px-4 py-2.5 font-mono text-xs">${esc(r.sku)}</td>
+        <td class="px-4 py-2.5 text-xs">${r.item_ref ? esc(r.item_ref) : '<span class="text-slate-300">—</span>'}</td>
+      </tr>${r.id === expandedItemId ? `<tr><td colspan="3" class="p-0">${binBreakdownHtml(r.id, r.physical_stock)}</td></tr>` : ''}`).join('');
+    $('#itemList').innerHTML = wide ? '' : rows.map((r) => `
+      <li><button type="button" data-open="${r.id}" class="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-slate-100 ${r.active ? '' : 'opacity-50'}">
+        <span class="min-w-0 flex-1">
+          <span class="line-clamp-2 block font-medium text-slate-800">${esc(r.item_name)}</span>
+          <span class="mt-0.5 block break-all font-mono text-xs text-slate-500">${esc(r.sku)}</span>
+          <span class="block break-all text-xs text-slate-500">Ref: ${r.item_ref ? esc(r.item_ref) : '—'}</span>
+        </span>
+        <span class="text-xl text-slate-300">›</span>
+      </button></li>`).join('');
 
-  const empty = $('#emptyState');
-  if (rows.length) { empty.classList.add('hidden'); }
-  else {
-    empty.classList.remove('hidden');
-    empty.textContent = t.total ? 'No items match the current filters.' : 'No items yet. Tap “+” to add one, or Import a file.';
+    const empty = $('#emptyState');
+    if (rows.length) { empty.classList.add('hidden'); }
+    else {
+      empty.classList.remove('hidden');
+      empty.textContent = t.total ? 'No items match the current filters.' : 'No items yet. Tap “+” to add one, or Import a file.';
+    }
+    if (!$('#detailModal').classList.contains('hidden') && !fillDetail()) closeModal($('#detailModal'));
+
+    $$('th[data-sort]').forEach((th) => {
+      const base = th.textContent.replace(/ [▲▼]$/, '');
+      th.textContent = th.dataset.sort === state.sortCol ? `${base} ${state.sortDir === 'asc' ? '▲' : '▼'}` : base;
+    });
   }
-  if (!$('#detailModal').classList.contains('hidden') && !fillDetail()) closeModal($('#detailModal'));
+
   if (typeof currentSearchItemId !== 'undefined' && currentSearchItemId) {
     const sr = query('SELECT * FROM v_item_check WHERE id = ?', [currentSearchItemId])[0];
     if (sr) renderSearchCard(sr, false);
   }
-
-  $$('th[data-sort]').forEach((th) => {
-    const base = th.textContent.replace(/ [▲▼]$/, '');
-    th.textContent = th.dataset.sort === state.sortCol ? `${base} ${state.sortDir === 'asc' ? '▲' : '▼'}` : base;
-  });
 
   const banner = $('#sampleBanner');
   const showBanner = !ONLINE && lsGet(LS_SAMPLE) === '1';
@@ -2549,6 +2652,23 @@ $('#btnSqlCsv').addEventListener('click', () => {
 $('#btnAdd').addEventListener('click', () => openItemForm());
 $('#fabAdd').addEventListener('click', () => openItemForm());
 
+// ---------- Phone hardware back button ----------
+// Steps out of whatever's currently "on top" one level at a time, instead of Capacitor's default of
+// exiting the app outright. Order matters: most-transient state first.
+let lastBackPressAt = 0;
+function handleHardwareBack() {
+  if (openBinSuggestEntryId !== null) { hideBinSuggestions(openBinSuggestEntryId); return; }
+  const openModalEl = document.querySelector('.modal-bg:not(.hidden)');
+  if (openModalEl) { closeModal(openModalEl); return; }
+  if (currentSearchItemId) { clearSearch(); return; }
+  // Already at the plain Item Search screen with nothing open — require a second press within 2s
+  // before actually exiting, so a single stray back tap during counting can't kill the app.
+  const now = Date.now();
+  if (now - lastBackPressAt < 2000) { window.Capacitor.Plugins.App.exitApp(); return; }
+  lastBackPressAt = now;
+  toast('Press back again to exit');
+}
+
 // ---------- Init ----------
 async function init() {
   if (PHONE_APP) {
@@ -2562,6 +2682,17 @@ async function init() {
     $('#btnDownloadApk').classList.add('hidden');
     $('#btnImport').classList.add('hidden');
     $('#btnExport').parentElement.classList.add('hidden');
+    // "All Items" renders every item in the catalog (tens of thousands of rows) with no pagination —
+    // genuinely heavy on a phone's WebView, and the counting workflow never needs it: Item Search's
+    // own SKU/name search already covers finding an item without scanning its barcode.
+    $('button[data-tab="items"]').classList.add('hidden');
+    // Capacitor's default hardware-back behavior exits the whole app the instant there's no WebView
+    // history to go back through — which is always true here, since this is a single-page app that
+    // never pushes browser history entries. Handling the event ourselves means back instead steps out
+    // of whatever's open one level at a time, and only exits once already at the plain Item Search
+    // screen with nothing open — and even then only on a second press, so one stray tap mid-count
+    // can't silently kill the app.
+    window.Capacitor.Plugins.App.addListener('backButton', handleHardwareBack);
   }
   if (typeof initSqlJs === 'undefined' || typeof XLSX === 'undefined') {
     $('#loadingText').innerHTML = '<b class="text-red-600">Could not load the app libraries.</b><br>Check your internet connection and reload the page.';

@@ -108,41 +108,62 @@ async function main() {
     return storageCacheByLocation.get(locationId).get(binName);
   }
 
+  // Tallied across the whole batch so a real run ends with one clear summary instead of just a wall
+  // of per-item logs — important once this runs unattended over thousands of items.
+  const summary = { synced: 0, skipped: 0, failed: 0 };
+
   for (const { item, bins } of byItem.values()) {
     console.log(`\n=== ${item.item_name} (${item.sku}) ===`);
-    const found = await zoho(token, `/inventory/v1/items?sku=${encodeURIComponent(item.sku)}`);
-    const zItem = found.items?.[0];
-    if (!zItem) { console.log('  SKIP — SKU not found in Zoho.'); continue; }
+    try {
+      const found = await zoho(token, `/inventory/v1/items?sku=${encodeURIComponent(item.sku)}`);
+      const zItem = found.items?.[0];
+      if (!zItem) { console.log('  SKIP — SKU not found in Zoho.'); summary.skipped++; continue; }
 
-    const locationId = await resolveLocationId(item.warehouse);
-    if (!locationId) { console.log(`  SKIP — warehouse "${item.warehouse}" not found in Zoho locations.`); continue; }
+      const locationId = await resolveLocationId(item.warehouse);
+      if (!locationId) { console.log(`  SKIP — warehouse "${item.warehouse}" not found in Zoho locations.`); summary.skipped++; continue; }
 
-    const storages = [];
-    for (const b of bins) {
-      const storageId = await resolveStorageId(locationId, b.bin_location);
-      if (!storageId) { console.log(`  SKIP bin "${b.bin_location}" — not found under this warehouse in Zoho.`); continue; }
-      storages.push({ storage_id: storageId, in_quantity: String(b.verifier_count) });
-    }
-    if (!storages.length) { console.log('  SKIP — no resolvable bins.'); continue; }
+      const storages = [];
+      for (const b of bins) {
+        const storageId = await resolveStorageId(locationId, b.bin_location);
+        if (!storageId) { console.log(`  SKIP bin "${b.bin_location}" — not found under this warehouse in Zoho.`); continue; }
+        storages.push({ storage_id: storageId, in_quantity: String(b.verifier_count) });
+      }
+      if (!storages.length) { console.log('  SKIP — no resolvable bins.'); summary.skipped++; continue; }
 
-    // Use the item's own Purchase Price, already set in Zoho when it was created (we don't track
-    // cost locally). If Zoho has no Purchase Price for it, send 0.00 and let Zoho's own validation
-    // decide — some items genuinely have no cost on file yet.
-    const rate = Number(zItem.purchase_rate) || 0;
-    const body = { locations: [{ location_id: locationId, initial_stock: String(item.physical_stock), initial_stock_rate: String(rate), storages }] };
-    console.log(`  Zoho item_id: ${zItem.item_id}`);
-    console.log(`  PUT /variants/${zItem.item_id}/openingstock`);
-    console.log('  Body:', JSON.stringify(body, null, 2));
+      // Use the item's own Purchase Price, already set in Zoho when it was created (we don't track
+      // cost locally). Zoho REJECTS the write outright (HTTP 400, code 2051, "Please enter a
+      // positive opening stock rate") when this is 0 — confirmed by testing directly, contradicting
+      // this comment's earlier assumption that it would be silently accepted. Checking for it here
+      // up front, instead of only in the catch block below, means the log says plainly *why* — not
+      // just a raw Zoho error string — for what will likely be the most common skip reason in a real
+      // migration run (plenty of items may genuinely have no cost on file yet in Zoho).
+      const rate = Number(zItem.purchase_rate) || 0;
+      if (rate <= 0) { console.log('  SKIP — no Purchase Price set on this item in Zoho (opening stock rate must be positive).'); summary.skipped++; continue; }
+      const body = { locations: [{ location_id: locationId, initial_stock: String(item.physical_stock), initial_stock_rate: String(rate), storages }] };
+      console.log(`  Zoho item_id: ${zItem.item_id}`);
+      console.log(`  PUT /variants/${zItem.item_id}/openingstock`);
+      console.log('  Body:', JSON.stringify(body, null, 2));
 
-    if (COMMIT) {
-      const result = await zoho(token, `/inventory/v1/variants/${zItem.item_id}/openingstock`, {
-        method: 'PUT', body: JSON.stringify(body),
-      });
-      console.log('  ->', result.message);
-    } else {
-      console.log('  (dry run — rerun with --commit to actually push this to Zoho)');
+      if (COMMIT) {
+        const result = await zoho(token, `/inventory/v1/variants/${zItem.item_id}/openingstock`, {
+          method: 'PUT', body: JSON.stringify(body),
+        });
+        console.log('  ->', result.message);
+        summary.synced++;
+      } else {
+        console.log('  (dry run — rerun with --commit to actually push this to Zoho)');
+        summary.synced++;
+      }
+    } catch (ex) {
+      // A single item's failure (unexpected Zoho error, network blip, etc.) must never abort the
+      // rest of the batch — without this, one bad item partway through a real run would silently
+      // leave every item after it unsynced, with nothing in the log to say so.
+      console.log(`  FAILED — ${ex.message}`);
+      summary.failed++;
     }
   }
+
+  console.log(`\n--- Summary: ${summary.synced} synced, ${summary.skipped} skipped, ${summary.failed} failed (of ${byItem.size} items with submitted counts) ---`);
 }
 
 main().catch((ex) => { console.error(ex); process.exit(1); });
