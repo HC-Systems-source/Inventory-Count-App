@@ -133,12 +133,13 @@ async function main() {
       // Use the item's own Purchase Price, already set in Zoho when it was created (we don't track
       // cost locally). Zoho REJECTS the write outright (HTTP 400, code 2051, "Please enter a
       // positive opening stock rate") when this is 0 — confirmed by testing directly, contradicting
-      // this comment's earlier assumption that it would be silently accepted. Checking for it here
-      // up front, instead of only in the catch block below, means the log says plainly *why* — not
-      // just a raw Zoho error string — for what will likely be the most common skip reason in a real
-      // migration run (plenty of items may genuinely have no cost on file yet in Zoho).
-      const rate = Number(zItem.purchase_rate) || 0;
-      if (rate <= 0) { console.log('  SKIP — no Purchase Price set on this item in Zoho (opening stock rate must be positive).'); summary.skipped++; continue; }
+      // this comment's earlier assumption that it would be silently accepted.
+      // TEMPORARY (2026-12-14): rather than skip items with no Purchase Price on file in Zoho, push
+      // them with a placeholder rate of 1.00 so opening stock still lands for testing. Revisit once
+      // real Purchase Prices are set in Zoho for these items — the placeholder is not a real cost.
+      const zohoRate = Number(zItem.purchase_rate) || 0;
+      const rate = zohoRate > 0 ? zohoRate : 1;
+      if (zohoRate <= 0) console.log('  No Purchase Price set on this item in Zoho — using placeholder rate 1.00.');
       const body = { locations: [{ location_id: locationId, initial_stock: String(item.physical_stock), initial_stock_rate: String(rate), storages }] };
       console.log(`  Zoho item_id: ${zItem.item_id}`);
       console.log(`  PUT /variants/${zItem.item_id}/openingstock`);
