@@ -39,4 +39,8 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Lets the "+ Add Item" form's Box/Item Photo fields offer the camera, not just the gallery,
+         from the plain <input type="file" capture> the WebView's file chooser already handles. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 </manifest>

@@ -15,11 +15,20 @@ create table if not exists items (
   source          text        not null default 'import' check (source in ('import', 'manual')),
   -- Free-text remarks, e.g. for an item typed in via "+ Add Item" that isn't in the official catalog yet.
   notes           text        not null default '',
+  -- Who typed this item in via "+ Add Item" — the phone login name, blank for an import or a web-app
+  -- entry (the web app has no per-device login identity to stamp here).
+  created_by      text        not null default '',
+  -- Reference photos captured via "+ Add Item", as data: URLs — null when none was taken.
+  box_photo       text,
+  item_photo      text,
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now()
 );
 alter table items add column if not exists source text not null default 'import' check (source in ('import', 'manual'));
 alter table items add column if not exists notes text not null default '';
+alter table items add column if not exists created_by text not null default '';
+alter table items add column if not exists box_photo text;
+alter table items add column if not exists item_photo text;
 
 -- SKUs are unique and not case-sensitive (HC-001 = hc-001)
 create unique index if not exists items_sku_nocase on items (lower(sku));

@@ -99,6 +99,7 @@
     <nav class="flex rounded-lg bg-slate-100 p-1 text-sm">
       <button data-tab="search" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition bg-white text-teal-800 shadow-sm">Item Search</button>
       <button data-tab="items" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition text-slate-500">All Items</button>
+      <button data-tab="counted" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition text-slate-500">Counted</button>
       <button data-tab="sql" class="tab-btn hidden rounded-md px-3 py-1.5 font-medium">SQL Console</button>
     </nav>
   </div>
@@ -185,6 +186,17 @@
             <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Notes</div>
             <div id="scNotes" class="mt-0.5 whitespace-pre-wrap break-words text-slate-800"></div>
           </div>
+          <div id="scPhotosBox" class="hidden grid grid-cols-2 gap-2">
+            <div>
+              <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Box Photo</div>
+              <img id="scBoxPhoto" class="mt-0.5 hidden h-28 w-full rounded-lg border border-slate-200 object-cover">
+            </div>
+            <div>
+              <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Item Photo</div>
+              <img id="scItemPhoto" class="mt-0.5 hidden h-28 w-full rounded-lg border border-slate-200 object-cover">
+            </div>
+          </div>
+          <div id="scCreatedByBox" class="hidden text-xs text-slate-500"></div>
 
           <!-- Bin Counts: one box per bin the item was actually found/counted in, same on web and phone.
                Each entry's data auto-saves as you type (visible to other devices right away); Submit
@@ -289,6 +301,31 @@
       </table>
       <ul id="itemList" class="hidden divide-y divide-slate-100"></ul>
       <div id="emptyState" class="hidden px-4 py-12 text-center text-slate-500"></div>
+    </div>
+  </section>
+
+  <!-- COUNTED TAB: every item with at least one bin_counts entry (counting in progress or already
+       submitted) — a quick way to see everything that's been touched so far, without All Items' full
+       48k-row catalog to scroll past. Same click-to-expand bin breakdown as All Items. -->
+  <section id="tab-counted" class="hidden">
+    <div class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-200">
+      <input id="cSearch" type="search" placeholder="Search Item Name, SKU, ItemRef, Warehouse or Bin…" class="basis-full sm:basis-auto sm:min-w-[220px] sm:flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+      <span id="countedRowCount" class="ml-auto text-sm text-slate-500"></span>
+    </div>
+    <div class="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-slate-200">
+      <table id="countedTable" class="hidden min-w-full text-sm">
+        <thead class="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
+          <tr>
+            <th class="px-4 py-3">Item Name</th>
+            <th class="px-4 py-3">SKU</th>
+            <th class="px-4 py-3">ItemRef</th>
+            <th class="px-4 py-3">Status</th>
+          </tr>
+        </thead>
+        <tbody id="countedRows" class="divide-y divide-slate-100"></tbody>
+      </table>
+      <ul id="countedList" class="hidden divide-y divide-slate-100"></ul>
+      <div id="countedEmptyState" class="hidden px-4 py-12 text-center text-slate-500"></div>
     </div>
   </section>
 
@@ -404,6 +441,27 @@
         <span class="font-medium">Notes</span>
         <textarea name="notes" rows="2" placeholder="Any remarks about this item" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"></textarea>
       </label>
+      <div class="grid grid-cols-2 gap-3">
+        <div class="text-sm">
+          <span class="font-medium">Box Photo</span>
+          <div class="mt-1 space-y-1.5">
+            <img id="itemFormBoxPreview" class="hidden h-24 w-full rounded-lg border border-slate-200 object-cover">
+            <input id="itemFormBoxInput" type="file" accept="image/*" capture="environment"
+              class="block w-full text-xs file:mr-2 file:rounded-lg file:border-0 file:bg-teal-50 file:px-2 file:py-1.5 file:text-xs file:font-medium file:text-teal-800 hover:file:bg-teal-100">
+            <button type="button" id="itemFormBoxRemove" class="hidden text-xs font-medium text-red-600 hover:underline">Remove photo</button>
+          </div>
+        </div>
+        <div class="text-sm">
+          <span class="font-medium">Item Photo</span>
+          <div class="mt-1 space-y-1.5">
+            <img id="itemFormItemPreview" class="hidden h-24 w-full rounded-lg border border-slate-200 object-cover">
+            <input id="itemFormItemInput" type="file" accept="image/*" capture="environment"
+              class="block w-full text-xs file:mr-2 file:rounded-lg file:border-0 file:bg-teal-50 file:px-2 file:py-1.5 file:text-xs file:font-medium file:text-teal-800 hover:file:bg-teal-100">
+            <button type="button" id="itemFormItemRemove" class="hidden text-xs font-medium text-red-600 hover:underline">Remove photo</button>
+          </div>
+        </div>
+      </div>
+      <p id="itemFormCreatedBy" class="hidden text-xs text-slate-500"></p>
       <label class="flex items-center gap-2 text-sm">
         <input name="active" type="checkbox" checked class="h-4 w-4 accent-teal-700">
         <span class="font-medium">Active</span>
@@ -418,7 +476,7 @@
 </div>
 
 <!-- Confirm modal -->
-<div id="confirmModal" class="modal-bg fixed inset-0 z-40 hidden items-center justify-center p-4">
+<div id="confirmModal" class="modal-bg fixed inset-0 z-50 hidden items-center justify-center p-4">
   <div class="w-full max-w-sm rounded-xl bg-white shadow-xl">
     <div class="px-5 py-4">
       <h2 id="confirmTitle" class="text-lg font-semibold">Are you sure?</h2>
@@ -598,6 +656,12 @@ CREATE TABLE IF NOT EXISTS items (
   active          INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
   -- 'import' (Zoho/CSV import) or 'manual' (typed in via "+ Add Item") — drives the "Manual items" stat tile.
   source          TEXT    NOT NULL DEFAULT 'import' CHECK (source IN ('import','manual')),
+  -- Who typed this item in via "+ Add Item" — the phone login name (USER_NAME), blank for an import
+  -- or a web-app entry (the web app has no per-device login identity to stamp here).
+  created_by      TEXT    NOT NULL DEFAULT '',
+  -- Reference photos captured via "+ Add Item", as data: URLs — NULL when none was taken.
+  box_photo       TEXT,
+  item_photo      TEXT,
   created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
@@ -662,7 +726,7 @@ END;`;
 // in Zoho later. A submitted bin still in MISMATCH holds its quantity out until it's fixed.
 const VIEW = `
 CREATE VIEW v_item_check AS
-SELECT i.id, i.item_name, i.sku, i.item_ref, i.warehouse, i.bin_location, i.category, i.physical_stock, i.active, i.source, i.notes,
+SELECT i.id, i.item_name, i.sku, i.item_ref, i.warehouse, i.bin_location, i.category, i.physical_stock, i.active, i.source, i.notes, i.created_by, i.box_photo, i.item_photo,
        COALESCE(bc.entry_count, 0) AS entry_count,
        COALESCE(bc.pending_count, 0) AS pending_count,
        COALESCE(bc.counted_total, 0) AS counted_total,
@@ -698,7 +762,11 @@ const BIN_ZONES = {
   "Floor Lamp": ["FL-ALE01-PLBN01", "FL-ALE01-PLBN02", "FL-ALE01-PLBN03", "FL-ALE01-PLBN04", "FL-ALE01-PLBN05", "FL-ALE01-PLBN06", "FL-ALE01-PLBN07", "FL-ALE02-PLBN01", "FL-ALE02-PLBN02", "FL-ALE02-PLBN03", "FL-ALE02-PLBN04", "FL-ALE02-PLBN05", "FL-ALE02-PLBN06", "FL-ALE02-PLBN07", "FL-ALE02-PLBN08"],
   "Ceiling Light": ["CL-ALE01-PLBN01", "CL-ALE01-PLBN02", "CL-ALE01-PLBN03", "CL-ALE01-PLBN04", "CL-ALE01-PLBN05", "CL-ALE01-PLBN06", "CL-ALE02-PLBN01", "CL-ALE02-PLBN02", "CL-ALE02-PLBN03", "CL-ALE02-PLBN04", "CL-ALE02-PLBN05", "CL-ALE02-PLBN06"],
 };
-const ALL_BINS = Object.values(BIN_ZONES).flat();
+// Always offered regardless of category — the warehouse's own catch-all zones in Zoho, for stock
+// that hasn't been shelved into its proper category zone yet (just received, awaiting packing, or
+// not otherwise sorted).
+const DEFAULT_BINS = ['Receiving Zone', 'Package Zone', 'Default Zone'];
+const ALL_BINS = [...DEFAULT_BINS, ...Object.values(BIN_ZONES).flat()];
 const CATEGORY_TO_ZONE = {
   'Chandeliers': 'Chandelier',
   'Cluster Chandeliers': 'Chandelier',
@@ -716,7 +784,7 @@ const CATEGORY_TO_ZONE = {
 };
 function binsForCategory(category) {
   const zone = CATEGORY_TO_ZONE[String(category || '').trim()];
-  return zone ? BIN_ZONES[zone] : ALL_BINS;
+  return zone ? [...DEFAULT_BINS, ...BIN_ZONES[zone]] : ALL_BINS;
 }
 // Grouped by zone so the Add/Edit Item form's Category picker visually matches how the Bin
 // Location suggestions below it get filtered — picking a category is what fixes a wrong-zone bin.
@@ -780,7 +848,7 @@ let SQL, db;
 // count) never has to reload the whole item catalog too — see pull().
 const sync = { snapshot: new Map(), bcSnapshot: new Map(), itemsVersion: null, binCountsVersion: null, dirty: false, online: true };
 let syncInFlight = null; // the one sync run currently in progress, if any — see ensureSynced()
-const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes'];
+const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes', 'created_by', 'box_photo', 'item_photo'];
 const BC_FIELDS = ['item_id', 'bin_location', 'counter_count', 'verifier_count', 'counter_name', 'verifier_name', 'commitment_type', 'commitment_qty', 'commitment_ref', 'commitment_notes', 'submitted'];
 const state = { search: '', active: 'all', status: 'all', source: 'all', sortCol: 'item_name', sortDir: 'asc' };
 // Desktop "All Items" table: the item row currently expanded inline to show its bin breakdown
@@ -901,6 +969,9 @@ function ensureSchema(d) {
   if (!cols.includes('source')) {
     d.exec(`ALTER TABLE items ADD COLUMN source TEXT NOT NULL DEFAULT 'import' CHECK (source IN ('import','manual'))`);
   }
+  if (!cols.includes('created_by')) d.exec(`ALTER TABLE items ADD COLUMN created_by TEXT NOT NULL DEFAULT ''`);
+  if (!cols.includes('box_photo')) d.exec('ALTER TABLE items ADD COLUMN box_photo TEXT');
+  if (!cols.includes('item_photo')) d.exec('ALTER TABLE items ADD COLUMN item_photo TEXT');
   const bcCols = d.exec('PRAGMA table_info(bin_counts)')[0].values.map((c) => c[1]);
   if (!bcCols.includes('submitted')) d.exec('ALTER TABLE bin_counts ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0');
   for (const c of ['counter_name', 'verifier_name', 'commitment_ref', 'commitment_notes']) {
@@ -956,7 +1027,7 @@ async function fetchItems() {
   const rows = await apiFetch('/api/items');
   // Falls back to 'import' if the server hasn't picked up the source column yet (pre-restart) —
   // keeps old and new clients talking to the same server from breaking each other's pull/load.
-  for (const r of rows) { r.source ??= 'import'; r.notes ??= ''; }
+  for (const r of rows) { r.source ??= 'import'; r.notes ??= ''; r.created_by ??= ''; r.box_photo ??= null; r.item_photo ??= null; }
   return rows;
 }
 async function fetchBinCounts() {
@@ -1260,6 +1331,20 @@ function listItems() {
   return query(sql, p);
 }
 
+// The "Counted" tab: every item that has at least one bin_counts row — counting in progress or
+// already submitted — regardless of status. A much smaller, naturally-bounded list than All Items'
+// full catalog, so no need for its stat cards/active/status filters, just a search box.
+let countedSearch = '';
+function listCountedItems() {
+  const where = ['id IN (SELECT DISTINCT item_id FROM bin_counts)'], p = [];
+  if (countedSearch) {
+    const like = '%' + countedSearch.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+    where.push("(item_name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR item_ref LIKE ? ESCAPE '\\' OR warehouse LIKE ? ESCAPE '\\' OR bin_location LIKE ? ESCAPE '\\')");
+    p.push(like, like, like, like, like);
+  }
+  return query(`SELECT * FROM v_item_check WHERE ${where.join(' AND ')} ORDER BY item_name COLLATE NOCASE`, p);
+}
+
 function totals() {
   const t = query(`SELECT COUNT(*) AS total,
                        COALESCE(SUM(physical_stock), 0) AS physical,
@@ -1350,6 +1435,62 @@ function binBreakdownHtml(itemId, physicalStock) {
     </table>`;
 }
 
+// Counted tab only (not All Items) — the item's reference photos, shown above the bin breakdown
+// when a row is expanded, so a photo can be checked against what's actually on the shelf without
+// having to go find the item again in Item Search. Also where one gets added or replaced from —
+// not just a read-only view — since noticing a missing photo during a desk review is exactly when
+// it's most convenient to add one, without switching over to Edit Item.
+function countedPhotosHtml(r) {
+  const slot = (label, kind, src) => `
+    <div>
+      <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">${label}</div>
+      ${src ? `<img src="${esc(src)}" data-counted-photo-view="${kind}" data-counted-photo-view-id="${r.id}" class="mt-1 h-20 w-28 cursor-pointer rounded-lg border border-slate-200 object-cover hover:ring-2 hover:ring-teal-400">` : ''}
+      <input type="file" accept="image/*" capture="environment" data-counted-photo="${kind}" data-counted-photo-id="${r.id}"
+        class="mt-1 block w-28 text-[10px] file:mr-1 file:rounded file:border-0 file:bg-teal-50 file:px-1.5 file:py-1 file:text-[10px] file:font-medium file:text-teal-800 hover:file:bg-teal-100">
+    </div>`;
+  return `
+    <div class="flex gap-4 border-t border-slate-100 bg-slate-50 px-4 py-2">
+      ${slot('Box Photo', 'box', r.box_photo)}
+      ${slot('Item Photo', 'item', r.item_photo)}
+    </div>`;
+}
+async function onCountedPhotoChosen(input) {
+  const kind = input.dataset.countedPhoto;
+  const itemId = Number(input.dataset.countedPhotoId);
+  const file = input.files[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const dataUrl = await resizeImageFile(file);
+    exec(`UPDATE items SET ${kind}_photo = ? WHERE id = ?`, [dataUrl, itemId]);
+    await persist();
+    render();
+  } catch (ex) { toast(ex.message, 'error'); }
+}
+// A plain <a href="data:..." target="_blank"> is unreliable for this — Chrome often opens a blank
+// tab that needs a manual refresh before the data: URL actually paints. Writing the image straight
+// into an already-open blank window's DOM instead sidesteps that data: URL navigation entirely.
+function openPhotoPreview(src) {
+  const win = window.open('', '_blank');
+  if (!win) { toast('Pop-up blocked — allow pop-ups for this site to preview photos.', 'error'); return; }
+  win.document.title = 'Photo preview';
+  win.document.body.style.cssText = 'margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#111;';
+  const img = win.document.createElement('img');
+  img.src = src;
+  img.style.cssText = 'max-width:100%;max-height:100vh;';
+  win.document.body.appendChild(img);
+}
+$('#countedRows').addEventListener('change', (e) => {
+  const input = e.target.closest('[data-counted-photo]');
+  if (input) onCountedPhotoChosen(input);
+});
+$('#countedRows').addEventListener('click', (e) => {
+  const img = e.target.closest('[data-counted-photo-view]');
+  if (!img) return;
+  const row = query(`SELECT ${img.dataset.countedPhotoView}_photo AS src FROM items WHERE id = ?`, [Number(img.dataset.countedPhotoViewId)])[0];
+  if (row?.src) openPhotoPreview(row.src);
+});
+
 // The "All Items" tab's stat tiles/table/list are the only things that need a full scan+sort over
 // every item (tens of thousands of rows at full catalog scale) — skip rebuilding them whenever that
 // tab isn't the one on screen (e.g. while counting on the Item Search tab), since showTab('items')
@@ -1400,6 +1541,36 @@ function render() {
       const base = th.textContent.replace(/ [▲▼]$/, '');
       th.textContent = th.dataset.sort === state.sortCol ? `${base} ${state.sortDir === 'asc' ? '▲' : '▼'}` : base;
     });
+  }
+
+  if (!$('#tab-counted').classList.contains('hidden')) {
+    const rows = listCountedItems();
+    $('#countedRowCount').textContent = `Showing ${fmt(rows.length)}`;
+    const wide = WIDE.matches;
+    $('#countedTable').classList.toggle('hidden', !wide);
+    $('#countedList').classList.toggle('hidden', wide);
+    $('#countedRows').innerHTML = !wide ? '' : rows.map((r) => `
+      <tr data-open="${r.id}" class="cursor-pointer ${r.active ? '' : 'text-slate-400'} ${r.id === expandedItemId ? 'bg-teal-50 ring-1 ring-inset ring-teal-300' : 'hover:bg-slate-50'}">
+        <td class="px-4 py-2.5 font-medium ${r.active ? 'text-slate-800' : ''}">${esc(r.item_name)}</td>
+        <td class="px-4 py-2.5 font-mono text-xs">${esc(r.sku)}</td>
+        <td class="px-4 py-2.5 text-xs">${r.item_ref ? esc(r.item_ref) : '<span class="text-slate-300">—</span>'}</td>
+        <td class="px-4 py-2.5">${badge(r.status)}</td>
+      </tr>${r.id === expandedItemId ? `<tr><td colspan="4" class="p-0">${countedPhotosHtml(r)}${binBreakdownHtml(r.id, r.physical_stock)}</td></tr>` : ''}`).join('');
+    $('#countedList').innerHTML = wide ? '' : rows.map((r) => `
+      <li><button type="button" data-open="${r.id}" class="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-slate-100 ${r.active ? '' : 'opacity-50'}">
+        <span class="min-w-0 flex-1">
+          <span class="line-clamp-2 block font-medium text-slate-800">${esc(r.item_name)}</span>
+          <span class="mt-0.5 block break-all font-mono text-xs text-slate-500">${esc(r.sku)}</span>
+          <span class="mt-1 block">${badge(r.status)}</span>
+        </span>
+        <span class="text-xl text-slate-300">›</span>
+      </button></li>`).join('');
+    const emptyC = $('#countedEmptyState');
+    if (rows.length) { emptyC.classList.add('hidden'); }
+    else {
+      emptyC.classList.remove('hidden');
+      emptyC.textContent = countedSearch ? 'No counted items match the search.' : 'No items counted yet — once a bin entry is added to an item, it shows up here.';
+    }
   }
 
   if (typeof currentSearchItemId !== 'undefined' && currentSearchItemId) {
@@ -1456,6 +1627,56 @@ $('#confirmOk').addEventListener('click', () => {
 let editingId = null;
 const form = $('#itemForm');
 
+// Box/Item Photo capture: held here as data: URLs rather than left in the <input type=file> itself,
+// since a file input can't be programmatically populated to show an existing photo when editing, and
+// reading the File back out at submit time would make an otherwise-synchronous save async.
+let formBoxPhoto = null;
+let formItemPhoto = null;
+
+// Scales down and re-encodes a captured/picked photo before it's stored as a data: URL — an
+// unprocessed phone camera photo can run several MB, which would bloat both the synced row size and
+// the Postgres column for what's only ever shown as a small reference thumbnail.
+function resizeImageFile(file, maxDim = 1024, quality = 0.7) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(img.src);
+      resolve(canvas.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => { URL.revokeObjectURL(img.src); reject(new Error('Could not read that image.')); };
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+function setFormPhoto(kind, dataUrl) {
+  const isBox = kind === 'box';
+  if (isBox) formBoxPhoto = dataUrl; else formItemPhoto = dataUrl;
+  const preview = $(isBox ? '#itemFormBoxPreview' : '#itemFormItemPreview');
+  const removeBtn = $(isBox ? '#itemFormBoxRemove' : '#itemFormItemRemove');
+  preview.classList.toggle('hidden', !dataUrl);
+  if (dataUrl) preview.src = dataUrl;
+  removeBtn.classList.toggle('hidden', !dataUrl);
+}
+async function onFormPhotoChosen(kind, input) {
+  const file = input.files[0];
+  input.value = ''; // the data URL is now the source of truth; a re-pick fires 'change' again either way
+  if (!file) return;
+  try {
+    setFormPhoto(kind, await resizeImageFile(file));
+  } catch (ex) {
+    toast(ex.message, 'error');
+  }
+}
+$('#itemFormBoxInput').addEventListener('change', () => onFormPhotoChosen('box', $('#itemFormBoxInput')));
+$('#itemFormItemInput').addEventListener('change', () => onFormPhotoChosen('item', $('#itemFormItemInput')));
+$('#itemFormBoxRemove').addEventListener('click', () => setFormPhoto('box', null));
+$('#itemFormItemRemove').addEventListener('click', () => setFormPhoto('item', null));
+
 function suggestions(col) {
   return query(`SELECT DISTINCT ${col} AS v FROM items WHERE ${col} <> '' ORDER BY ${col} COLLATE NOCASE`)
     .map((r) => `<option value="${esc(r.v)}">`).join('');
@@ -1491,13 +1712,20 @@ function openItemForm(id = null) {
   } else {
     form.warehouse.value = 'HC WH3 BAESA'; // the only warehouse this app tracks today
   }
+  setFormPhoto('box', r ? r.box_photo : null);
+  setFormPhoto('item', r ? r.item_photo : null);
+  // Who added it is stamped once at creation and never changes on edit — shown here read-only.
+  // The web app has no per-device login identity, so a new item added there has nothing to show yet.
+  const createdBy = r ? r.created_by : (PHONE_APP ? USER_NAME : '');
+  $('#itemFormCreatedBy').classList.toggle('hidden', !createdBy);
+  if (createdBy) $('#itemFormCreatedBy').textContent = `Added by ${createdBy}`;
   refreshItemFormBinList();
   openModal('#itemModal');
   const first = form.item_name;
   setTimeout(() => { first.focus(); if (r) first.select(); }, 50);
 }
 
-form.addEventListener('submit', (e) => {
+form.addEventListener('submit', async (e) => {
   e.preventDefault();
   const err = $('#itemError');
   try {
@@ -1510,8 +1738,8 @@ form.addEventListener('submit', (e) => {
     const notes = form.notes.value.trim();
     const active = form.active.checked ? 1 : 0;
     if (editingId) {
-      exec('UPDATE items SET item_ref=?, warehouse=?, category=?, bin_location=?, active=?, notes=? WHERE id=?',
-        [ref, wh, category, bin, active, notes, editingId]);
+      exec('UPDATE items SET item_ref=?, warehouse=?, category=?, bin_location=?, active=?, notes=?, box_photo=?, item_photo=? WHERE id=?',
+        [ref, wh, category, bin, active, notes, formBoxPhoto, formItemPhoto, editingId]);
       toast(`Updated ${sku}`);
     } else {
       // Item Name is optional — "+ Add Item" is also used to log an item that isn't in the list yet,
@@ -1521,12 +1749,20 @@ form.addEventListener('submit', (e) => {
       if (dup) throw new Error(`SKU "${dup.sku}" already exists (${dup.item_name}). SKUs are not case-sensitive.`);
       // physical_stock defaults to 0 — Opening Stock Qty is never typed in; it fills in as bins get counted.
       // source='manual' marks it as typed in here (the + Add Item form), not from a Zoho/CSV import.
-      exec("INSERT INTO items (item_name, sku, item_ref, warehouse, category, bin_location, active, source, notes) VALUES (?,?,?,?,?,?,?,'manual',?)",
-        [name, sku, ref, wh, category, bin, active, notes]);
+      // created_by is the phone login name (blank on the web app, which has no login identity).
+      const createdBy = PHONE_APP && USER_NAME ? USER_NAME : '';
+      exec("INSERT INTO items (item_name, sku, item_ref, warehouse, category, bin_location, active, source, notes, created_by, box_photo, item_photo) VALUES (?,?,?,?,?,?,?,'manual',?,?,?,?)",
+        [name, sku, ref, wh, category, bin, active, notes, createdBy, formBoxPhoto, formItemPhoto]);
       toast(`Added ${sku}`);
     }
-    persist();
     closeModal(form);
+    // Awaited before opening the search card for a brand-new item — its id here is still the local,
+    // not-yet-synced autoincrement value; the server assigns its own real id on insert, and the pull
+    // that follows the push below swaps every local item row (including this one) over to the synced
+    // copy. Opening the card on the pre-sync id would leave it pointing at a row that no longer exists
+    // the moment that swap happens, breaking "+ Add new entry" (a bin_counts insert against that stale
+    // id fails its foreign key) for however long the sync round trip takes.
+    await persist();
     render();
     if (editingId) openInSearch(editingId);
     else if (sku) { const created = findSku(sku); if (created) openInSearch(created.id); }
@@ -1655,6 +1891,8 @@ function onOpenClick(e) {
 }
 $('#itemRows').addEventListener('click', onOpenClick);
 $('#itemList').addEventListener('click', onOpenClick);
+$('#countedRows').addEventListener('click', onOpenClick);
+$('#countedList').addEventListener('click', onOpenClick);
 
 $('#dActive').addEventListener('click', (e) => {
   if (!e.target.closest('[data-toggle]')) return;
@@ -1691,6 +1929,7 @@ function syncFilters() {
   $('#fStatus').value = state.status;
 }
 $('#fSearch').addEventListener('input', (e) => { state.search = e.target.value.trim(); render(); });
+$('#cSearch').addEventListener('input', (e) => { countedSearch = e.target.value.trim(); render(); });
 $('#fActive').addEventListener('change', (e) => { state.active = e.target.value; render(); });
 $('#fStatus').addEventListener('change', (e) => { state.status = e.target.value; render(); });
 $('#btnReset').addEventListener('click', () => {
@@ -1724,6 +1963,7 @@ $('#btnKeepSample').addEventListener('click', () => { lsDel(LS_SAMPLE); render()
 function showTab(name) {
   $('#tab-search').classList.toggle('hidden', name !== 'search');
   $('#tab-items').classList.toggle('hidden', name !== 'items');
+  $('#tab-counted').classList.toggle('hidden', name !== 'counted');
   $('#tab-sql').classList.toggle('hidden', name !== 'sql');
   $$('.tab-btn').forEach((b) => {
     const on = b.dataset.tab === name;
@@ -1732,7 +1972,7 @@ function showTab(name) {
     b.classList.toggle('shadow-sm', on);
     b.classList.toggle('text-slate-500', !on);
   });
-  if (name === 'items') render();
+  if (name === 'items' || name === 'counted') render();
   if (name === 'search') {
     if (!currentSearchItemId) {
       setTimeout(() => $('#tabSearchInput')?.focus(), 60);
@@ -1772,7 +2012,14 @@ function binEntryHtml(entry) {
   // into its own field — and only the Verifier device can ever tap Submit (set once at login).
   const counterEditable = (!PHONE_APP || ROLE === 'counter') && !webLocked;
   const verifierEditable = (!PHONE_APP || ROLE === 'verifier') && !webLocked;
-  const canSubmit = complete && hasBin && !submitted && (!PHONE_APP || ROLE === 'verifier');
+  // A mismatch must be resolved (recount, or the Verifier correcting their own entry) before it can
+  // be submitted — submitting it as-is would silently bake a disagreement into Opening Stock instead
+  // of forcing the Verifier to double-check the quantity right then.
+  const canSubmit = complete && hasBin && !off && !submitted && (!PHONE_APP || ROLE === 'verifier');
+  // A bin typed in that isn't one of the warehouse's known bins (the zone lists, or the always-on
+  // Receiving/Package/Default zones) — flagged so it's easy to spot during Zoho reconciliation which
+  // bins were ad hoc vs already set up there.
+  const isNewBin = hasBin && !ALL_BINS.includes(entry.bin_location);
   // A quantity can't be entered until the bin is picked — a count with no bin reference is
   // meaningless, and this also matches the existing Submit-time requirement ("Bin Location is
   // required before submitting") by catching it earlier, right where it's typed.
@@ -1791,6 +2038,7 @@ function binEntryHtml(entry) {
             data-be-bin="${entry.id}" value="${esc(entry.bin_location)}"
             class="w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-teal-500 ${webLocked ? 'border-slate-200 bg-slate-100 text-slate-400' : 'border-slate-300 bg-white focus:border-teal-500'}">
           <div data-be-bin-sugg="${entry.id}" class="hidden fixed z-50 max-h-48 overflow-y-auto rounded-lg border border-slate-300 bg-white py-1 text-sm shadow-lg"></div>
+          ${isNewBin ? '<span class="mt-1 inline-block rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">New bin</span>' : ''}
         </div>
         ${!PHONE_APP ? `
         <button type="button" data-be-toggle-edit="${entry.id}"
@@ -1824,7 +2072,9 @@ function binEntryHtml(entry) {
       </details>
       <button type="button" data-be-submit="${entry.id}" data-be-submitted="${submitted ? 1 : 0}" ${canSubmit ? '' : 'disabled'}
         class="w-full rounded-lg px-3 py-1.5 text-sm font-semibold shadow-sm ${canSubmit ? 'bg-teal-700 text-white hover:bg-teal-800 active:bg-teal-900' : 'bg-slate-200 text-slate-400'}">
-        ${submitted ? 'Submitted' : (PHONE_APP && ROLE === 'counter' ? 'Waiting for Verifier' : 'Submit')}
+        ${submitted ? 'Submitted'
+          : (complete && off ? 'Mismatch — recheck quantity'
+          : (PHONE_APP && ROLE === 'counter' ? 'Waiting for Verifier' : 'Submit'))}
       </button>
     </div>`;
 }
@@ -1843,16 +2093,25 @@ function renderBinSuggestions(entryId, typed) {
   const box = $(`[data-be-bin-sugg="${entryId}"]`);
   const input = $(`[data-be-bin="${entryId}"]`);
   if (!box || !input) return;
-  const q = typed.trim().toLowerCase();
+  const raw = typed.trim();
+  const q = raw.toLowerCase();
   const matches = (q ? currentItemBins.filter((b) => b.toLowerCase().includes(q)) : currentItemBins).slice(0, 30);
-  if (!matches.length) { hideBinSuggestions(entryId); return; }
+  // Offered whenever what's typed isn't already one of the warehouse's known bins — covers a bin
+  // missing from the list, or a genuinely new one, without leaving counting stuck on picking from a
+  // fixed list. Saved as free text either way (the input always accepted typing); this option mainly
+  // makes that discoverable, and confirms the pick the same way choosing a listed bin does.
+  const showAddNew = raw !== '' && !ALL_BINS.some((b) => b.toLowerCase() === q);
+  if (!matches.length && !showAddNew) { hideBinSuggestions(entryId); return; }
   const rect = input.getBoundingClientRect();
   box.style.left = `${rect.left}px`;
   box.style.top = `${rect.bottom + 4}px`;
   box.style.width = `${rect.width}px`;
   box.innerHTML = matches.map((b) => `
     <div data-be-pick="${entryId}" data-be-pick-value="${esc(b)}"
-      class="cursor-pointer px-3 py-1.5 text-slate-700 hover:bg-teal-50 active:bg-teal-100">${esc(b)}</div>`).join('');
+      class="cursor-pointer px-3 py-1.5 text-slate-700 hover:bg-teal-50 active:bg-teal-100">${esc(b)}</div>`).join('')
+    + (showAddNew ? `
+    <div data-be-pick="${entryId}" data-be-pick-value="${esc(raw)}"
+      class="cursor-pointer border-t border-slate-100 px-3 py-1.5 font-medium text-teal-700 hover:bg-teal-50 active:bg-teal-100">+ Add bin location "${esc(raw)}"</div>` : '');
   box.classList.remove('hidden');
   openBinSuggestEntryId = entryId;
 }
@@ -1914,7 +2173,9 @@ function refreshEntrySubmitState(entryId) {
   if (!c || !v || !bin || !btn) return;
   if (btn.dataset.beSubmitted === '1') return; // already submitted — stays disabled regardless of edits
   if (PHONE_APP && ROLE !== 'verifier') return; // only the Verifier device can ever enable Submit
-  const ok = c.value.trim() !== '' && v.value.trim() !== '' && bin.value.trim() !== '';
+  const cv = parseCount(c.value), vv = parseCount(v.value);
+  const mismatch = cv !== undefined && cv !== null && vv !== undefined && vv !== null && cv !== vv;
+  const ok = c.value.trim() !== '' && v.value.trim() !== '' && bin.value.trim() !== '' && !mismatch;
   btn.disabled = !ok;
   btn.classList.toggle('bg-teal-700', ok);
   btn.classList.toggle('text-white', ok);
@@ -2001,6 +2262,10 @@ async function submitBinEntry(entryId) {
     return;
   }
   if (c === null || v === null) return; // Submit should be disabled in this case; guard just in case
+  if (c !== v) { // defensive — the button should already be disabled while Counter and Verifier disagree
+    toast('Counter and Verifier counts do not match — recheck the quantity before submitting.', 'error');
+    return;
+  }
   const bin = binInput.value.trim();
   if (bin === '') {
     toast('Bin Location is required before submitting.', 'error');
@@ -2045,6 +2310,14 @@ function renderSearchCard(r, setFocus = true) {
   $('#scPhys').textContent = fmt(r.physical_stock);
   $('#scNotesBox').classList.toggle('hidden', !r.notes);
   $('#scNotes').textContent = r.notes || '';
+
+  $('#scPhotosBox').classList.toggle('hidden', !r.box_photo && !r.item_photo);
+  $('#scBoxPhoto').classList.toggle('hidden', !r.box_photo);
+  if (r.box_photo) $('#scBoxPhoto').src = r.box_photo;
+  $('#scItemPhoto').classList.toggle('hidden', !r.item_photo);
+  if (r.item_photo) $('#scItemPhoto').src = r.item_photo;
+  $('#scCreatedByBox').classList.toggle('hidden', !r.created_by);
+  if (r.created_by) $('#scCreatedByBox').textContent = `Added by ${r.created_by}`;
 
   // Bin Counts list is the same on web and phone now — only Active/Delete stay web-only.
   $('#scActiveBox').classList.toggle('hidden', PHONE_APP);
@@ -2425,7 +2698,7 @@ function renderOpeningStockResult(result) {
   $('#osSummary').textContent = parts.join(' · ');
 
   const body = [
-    openingStockSection(result.committed ? 'Pushed' : 'Ready to push', result.synced, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — qty ${fmt(r.qty)}${r.placeholderRate ? ' <span class="text-amber-600">(no Purchase Price in Zoho — used placeholder rate 1.00)</span>' : ''}</li>`),
+    openingStockSection(result.committed ? 'Pushed' : 'Ready to push', result.synced, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — qty ${fmt(r.qty)}${r.placeholderRate ? ' <span class="text-amber-600">(no Purchase Price in Zoho — used placeholder rate 1.00)</span>' : ''}${r.newBins?.length ? `<br><span class="text-amber-600">${result.committed ? 'Created' : 'Will create'} ${r.newBins.length} new bin${r.newBins.length === 1 ? '' : 's'} in Zoho: ${r.newBins.map((n) => `${esc(n.bin)} (${esc(n.zone)} zone)`).join(', ')}</span>` : ''}</li>`),
     openingStockSection('Mismatched — excluded', result.mismatched, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${r.bins.map((b) => `${esc(b.bin_location)}: Counter ${b.counter_count ?? '—'} / Verifier ${b.verifier_count ?? '—'}`).join(', ')}</li>`),
     openingStockSection('Manual items — excluded', result.manual, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span></li>`),
     openingStockSection('Skipped', result.skipped, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${esc(r.reason)}</li>`),
@@ -2433,14 +2706,17 @@ function renderOpeningStockResult(result) {
   ].join('');
   $('#osBody').innerHTML = body || '<p class="text-slate-500">Nothing to sync — no submitted, matched, non-manual items found.</p>';
 }
+let lastOpeningStockPreview = null; // the dry-run result the Push button's confirmation is based on
 async function openCreateOpeningStock() {
   $('#osSummary').textContent = 'Checking…';
   $('#osBody').innerHTML = '';
   $('#osPushBtn').disabled = true;
   $('#osPushBtn').textContent = 'Push to Zoho';
+  lastOpeningStockPreview = null;
   openModal('#openingStockModal');
   try {
     const result = await fetchOpeningStockPreview(false);
+    lastOpeningStockPreview = result;
     renderOpeningStockResult(result);
     $('#osPushBtn').disabled = result.synced.length === 0;
   } catch (ex) {
@@ -2448,7 +2724,7 @@ async function openCreateOpeningStock() {
   }
 }
 $('#btnCreateOpeningStock').addEventListener('click', openCreateOpeningStock);
-$('#osPushBtn').addEventListener('click', async () => {
+async function pushOpeningStockToZoho() {
   $('#osPushBtn').disabled = true;
   $('#osPushBtn').textContent = 'Pushing…';
   try {
@@ -2461,6 +2737,14 @@ $('#osPushBtn').addEventListener('click', async () => {
     $('#osPushBtn').disabled = false;
     $('#osPushBtn').textContent = 'Push to Zoho';
   }
+}
+$('#osPushBtn').addEventListener('click', () => {
+  const n = lastOpeningStockPreview?.synced.length ?? 0;
+  const newBinCount = lastOpeningStockPreview?.synced.reduce((sum, r) => sum + (r.newBins?.length || 0), 0) ?? 0;
+  const text = `This will write Opening Stock to Zoho for ${n} item${n === 1 ? '' : 's'}.`
+    + (newBinCount ? ` It will also create ${newBinCount} new bin location${newBinCount === 1 ? '' : 's'} in Zoho that don't exist yet.` : '')
+    + ' This writes to the real Zoho org directly and cannot be undone automatically.';
+  confirmBox('Push to Zoho?', text, 'Push to Zoho', pushOpeningStockToZoho);
 });
 function exportAs(kind) {
   $('#exportMenu').classList.add('hidden');
@@ -2771,8 +3055,10 @@ async function init() {
     $('#btnCreateOpeningStock').classList.add('hidden');
     // "All Items" renders every item in the catalog (tens of thousands of rows) with no pagination —
     // genuinely heavy on a phone's WebView, and the counting workflow never needs it: Item Search's
-    // own SKU/name search already covers finding an item without scanning its barcode.
+    // own SKU/name search already covers finding an item without scanning its barcode. "Counted" is a
+    // desk-review view (web app, this release) rather than something counting itself needs either.
     $('button[data-tab="items"]').classList.add('hidden');
+    $('button[data-tab="counted"]').classList.add('hidden');
     // Capacitor's default hardware-back behavior exits the whole app the instant there's no WebView
     // history to go back through — which is always true here, since this is a single-page app that
     // never pushes browser history entries. Handling the event ourselves means back instead steps out

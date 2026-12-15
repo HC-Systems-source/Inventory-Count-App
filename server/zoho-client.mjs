@@ -38,6 +38,7 @@ export function createZohoClient(env = process.env) {
   // Caches so a multi-item run doesn't refetch Zoho's warehouse/bin lists for every single item.
   const locationCache = new Map(); // warehouse name -> location_id
   const storageCacheByLocation = new Map(); // location_id -> Map(bin name -> storage_id)
+  const zoneCacheByLocation = new Map(); // location_id -> Map(zone name -> zone_id)
 
   async function resolveLocationId(warehouseName) {
     if (locationCache.size === 0) {
@@ -65,6 +66,51 @@ export function createZohoClient(env = process.env) {
     return storageCacheByLocation.get(locationId).get(binName);
   }
 
+  async function resolveZoneId(locationId, zoneName) {
+    if (!zoneCacheByLocation.has(locationId)) {
+      const { storage_zones } = await call(`/inventory/v1/storagezones?location_id=${locationId}`);
+      const map = new Map();
+      for (const z of storage_zones) map.set(z.zone_name, z.zone_id);
+      zoneCacheByLocation.set(locationId, map);
+    }
+    return zoneCacheByLocation.get(locationId).get(zoneName);
+  }
+
+  // Creates a bin that counting typed in but Zoho doesn't have yet, under the given (already-existing)
+  // zone — only ever called at the moment of an actual Zoho push (never during a dry-run preview), so
+  // a real resource is only created once someone has actually chosen to commit.
+  async function createStorageLocation(locationId, zoneId, name) {
+    const { storage_location } = await call('/inventory/v1/storagelocations', {
+      method: 'POST',
+      body: JSON.stringify({ storage_zone_id: zoneId, location_id: locationId, name }),
+    });
+    const storageId = storage_location?.storage_id;
+    // Remembered immediately so a second bin_counts row for this same new bin name, later in the
+    // same run, resolves straight from cache instead of trying to create a duplicate.
+    if (storageId) {
+      if (!storageCacheByLocation.has(locationId)) storageCacheByLocation.set(locationId, new Map());
+      storageCacheByLocation.get(locationId).set(name, storageId);
+    }
+    return storageId;
+  }
+
+  // A bin typed in during counting that doesn't exist in Zoho yet is common (the app lets counters
+  // add one on the spot — see "+ Add bin location" in ItemChecker.html) and must never just silently
+  // drop that bin's quantity from the pushed total. Resolves an existing bin normally; for a new one,
+  // creates it under the zone matching the item's Category during a real commit, or reports it as
+  // "would create" during a dry-run preview (never creates a real Zoho resource just from a preview).
+  // Returns { storageId, zoneName, created, pending } — storageId is only null when pending (preview)
+  // or when the zone itself doesn't exist in Zoho at all (shouldn't normally happen).
+  async function resolveOrCreateStorage(locationId, zoneName, binName, commit) {
+    const existing = await resolveStorageId(locationId, binName);
+    if (existing) return { storageId: existing, zoneName, created: false, pending: false };
+    const zoneId = await resolveZoneId(locationId, zoneName);
+    if (!zoneId) return { storageId: null, zoneName, created: false, pending: false, noZone: true };
+    if (!commit) return { storageId: null, zoneName, created: true, pending: true };
+    const storageId = await createStorageLocation(locationId, zoneId, binName);
+    return { storageId, zoneName, created: true, pending: false };
+  }
+
   async function findItemBySku(sku) {
     const found = await call(`/inventory/v1/items?sku=${encodeURIComponent(sku)}`);
     return found.items?.[0] || null;
@@ -76,5 +122,8 @@ export function createZohoClient(env = process.env) {
     return { body, result };
   }
 
-  return { call, resolveLocationId, resolveStorageId, findItemBySku, pushOpeningStock };
+  return {
+    call, resolveLocationId, resolveStorageId, resolveZoneId, createStorageLocation,
+    resolveOrCreateStorage, findItemBySku, pushOpeningStock,
+  };
 }

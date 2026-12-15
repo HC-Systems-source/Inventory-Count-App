@@ -8,6 +8,7 @@
 //   node zoho-sync.mjs --sku=HC-ABC-123 --commit   # actually write that one item to Zoho
 import { readFileSync } from 'node:fs';
 import { createZohoClient } from './zoho-client.mjs';
+import { zoneForCategory } from './bin-zones.mjs';
 
 function loadEnv() {
   try {
@@ -63,13 +64,24 @@ async function main() {
       const locationId = await zoho.resolveLocationId(item.warehouse);
       if (!locationId) { console.log(`  SKIP — warehouse "${item.warehouse}" not found in Zoho locations.`); summary.skipped++; continue; }
 
+      // A bin typed in during counting that Zoho doesn't have yet (the app lets counters add one on
+      // the spot) is created under the zone matching the item's Category on an actual --commit run —
+      // never just dropped, which would otherwise silently under-report this item's Opening Stock.
       const storages = [];
+      let newBins = 0;
       for (const b of bins) {
-        const storageId = await zoho.resolveStorageId(locationId, b.bin_location);
-        if (!storageId) { console.log(`  SKIP bin "${b.bin_location}" — not found under this warehouse in Zoho.`); continue; }
-        storages.push({ storage_id: storageId, in_quantity: String(b.verifier_count) });
+        const zoneName = zoneForCategory(item.category);
+        const r = await zoho.resolveOrCreateStorage(locationId, zoneName, b.bin_location, COMMIT);
+        if (r.storageId) storages.push({ storage_id: r.storageId, in_quantity: String(b.verifier_count) });
+        if (r.created) {
+          newBins++;
+          console.log(r.pending
+            ? `  Bin "${b.bin_location}" not yet in Zoho — will create it under the "${zoneName}" zone on --commit.`
+            : `  Created bin "${b.bin_location}" under the "${zoneName}" zone in Zoho.`);
+        }
+        if (r.noZone) console.log(`  SKIP bin "${b.bin_location}" — its zone "${zoneName}" doesn't exist in Zoho.`);
       }
-      if (!storages.length) { console.log('  SKIP — no resolvable bins.'); summary.skipped++; continue; }
+      if (!storages.length && !newBins) { console.log('  SKIP — no resolvable bins.'); summary.skipped++; continue; }
 
       // Use the item's own Purchase Price, already set in Zoho when it was created (we don't track
       // cost locally). Zoho REJECTS the write outright (HTTP 400, code 2051, "Please enter a

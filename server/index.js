@@ -4,10 +4,11 @@ import cors from 'cors';
 import express from 'express';
 import { pool } from './db.js';
 import { createZohoClient } from './zoho-client.mjs';
+import { zoneForCategory } from './bin-zones.mjs';
 
 const PORT = process.env.PORT || 3000;
 const ACCESS_CODE = process.env.ACCESS_CODE;
-const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes'];
+const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes', 'created_by', 'box_photo', 'item_photo'];
 // physical_stock is excluded here — it's never written by a client, only computed server-side by
 // the bin_counts_sync_physical_stock trigger (see schema.sql), so a stale client copy can never
 // clobber it.
@@ -20,7 +21,8 @@ app.use(cors()); // allow all origins; the access code is the real gate
 // shrinks that by roughly 85-90% over the wire, which matters a lot more than the trivial CPU cost
 // here given how many devices may be polling/pulling at once.
 app.use(compression());
-app.use(express.json({ limit: '5mb' }));
+// Raised from 5mb now that a synced item can carry two resized reference photos as data: URLs.
+app.use(express.json({ limit: '15mb' }));
 
 app.get('/health', (req, res) => res.json({ ok: true }));
 
@@ -120,11 +122,11 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
   const commit = req.body?.commit === true;
   try {
     const { rows } = await pool.query(`
-      select i.id, i.item_name, i.sku, i.warehouse, i.physical_stock, i.source,
+      select i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
              json_agg(json_build_object('bin_location', bc.bin_location, 'counter_count', bc.counter_count, 'verifier_count', bc.verifier_count)) as bins
       from items i
       join bin_counts bc on bc.item_id = i.id and bc.submitted = 1
-      group by i.id, i.item_name, i.sku, i.warehouse, i.physical_stock, i.source
+      group by i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source
       order by i.item_name
     `);
 
@@ -147,11 +149,18 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
         if (!locationId) { result.skipped.push({ ...tag, reason: `Warehouse "${item.warehouse}" not found in Zoho.` }); continue; }
 
         const storages = [];
+        const newBins = [];
         for (const b of item.bins) {
-          const storageId = await zoho.resolveStorageId(locationId, b.bin_location);
-          if (storageId) storages.push({ storage_id: storageId, in_quantity: String(b.verifier_count) });
+          const zoneName = zoneForCategory(item.category);
+          const r = await zoho.resolveOrCreateStorage(locationId, zoneName, b.bin_location, commit);
+          if (r.storageId) storages.push({ storage_id: r.storageId, in_quantity: String(b.verifier_count) });
+          if (r.created) newBins.push({ bin: b.bin_location, zone: r.zoneName });
+          // r.noZone (no matching zone at all in Zoho) silently drops this one bin's quantity, same
+          // as before — genuinely unresolvable, since there's nowhere to even create it.
         }
-        if (!storages.length) { result.skipped.push({ ...tag, reason: 'No resolvable bins in Zoho.' }); continue; }
+        // Only truly dead when nothing resolved AND nothing could even be created (newBins stays
+        // empty only when every bin's zone itself doesn't exist in Zoho — see resolveOrCreateStorage).
+        if (!storages.length && !newBins.length) { result.skipped.push({ ...tag, reason: 'No resolvable bins in Zoho.' }); continue; }
 
         // Same placeholder-rate workaround as zoho-sync.mjs (TEMPORARY, see there) — Zoho rejects
         // the write outright when the item has no Purchase Price on file.
@@ -159,7 +168,7 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
         const rate = zohoRate > 0 ? zohoRate : 1;
 
         if (commit) await zoho.pushOpeningStock(zItem.item_id, { locationId, initialStock: item.physical_stock, rate, storages });
-        result.synced.push({ ...tag, qty: item.physical_stock, placeholderRate: zohoRate <= 0 });
+        result.synced.push({ ...tag, qty: item.physical_stock, placeholderRate: zohoRate <= 0, newBins });
       } catch (ex) {
         result.failed.push({ ...tag, error: ex.message });
       }
