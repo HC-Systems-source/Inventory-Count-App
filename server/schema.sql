@@ -29,6 +29,14 @@ create table if not exists items (
   -- "Request Item" (looked up by SKU/ItemRef against the full catalog on the server, then flipped to
   -- 'with_stock' so it syncs down like any other catalog change).
   stock_pool      text        not null default 'no_stock' check (stock_pool in ('with_stock', 'no_stock')),
+  -- Cached result of checking a manual item's SKU against Zoho (see /api/create-opening-stock in
+  -- index.js) — server-only, never synced to any client (not in FIELDS), since it's only ever read
+  -- by that one endpoint. Checked once (lazily, the first time it's needed) instead of on every
+  -- preview load; null means "not checked yet". Cleared back to null by /api/sync whenever a manual
+  -- item's sku is edited, so a corrected SKU gets a fresh check instead of reusing a stale one.
+  zoho_check_status text, -- null | 'found_match' | 'found_mismatch' | 'not_found' | 'error'
+  zoho_check_name    text not null default '',
+  zoho_checked_at    timestamptz,
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now()
 );
@@ -38,6 +46,9 @@ alter table items add column if not exists created_by text not null default '';
 alter table items add column if not exists box_photo text;
 alter table items add column if not exists item_photo text;
 alter table items add column if not exists stock_pool text not null default 'no_stock' check (stock_pool in ('with_stock', 'no_stock'));
+alter table items add column if not exists zoho_check_status text;
+alter table items add column if not exists zoho_check_name text not null default '';
+alter table items add column if not exists zoho_checked_at timestamptz;
 
 -- SKUs are unique and not case-sensitive (HC-001 = hc-001)
 create unique index if not exists items_sku_nocase on items (lower(sku));

@@ -2,6 +2,55 @@
 
 Changes to Item Checker, newest first.
 
+## 2026-12-16: Phone loads only items with stock, "Request Item", and a Zoho review check for manual items
+
+- **Mobile catalog load scoped to items with stock** — the phone now pulls only the items already
+  known to have stock (`stock_pool` column, backfilled once from which SKUs showed a nonzero Stock
+  On Hand in the last Zoho export) instead of the whole ~49k-row catalog, cutting its cold-start
+  "Loading database…" time and data usage to roughly 8% of before. A new item typed in via
+  "+ Add Item" always starts in this set (it's being added because it was just physically found).
+- **"Request Item" button** (phone, shown when a search comes up empty) — looks up the typed
+  SKU/ItemRef against the *entire* catalog on the server (not just the phone's smaller loaded set),
+  promotes a real hit into the loaded set, and opens it immediately, ready to count. Falls back to a
+  broader Item Name/SKU/ItemRef search with a "Did you mean" picker when nothing matches exactly, and
+  finally to "+ Add Item" (pre-filled with what was typed) if the item isn't in the catalog at all.
+- **`STOCK_POOL_ENABLED`** Railway variable — a rollback switch that reverts every client back to the
+  full catalog with no redeploy, in case something about the split needs to be turned off live.
+- **Manual items reviewed against Zoho before anyone tries to push them** — the "Create Opening
+  Stock" preview's "Manual items" list now looks each one up by SKU and flags it as found with a
+  matching name, found but named differently in Zoho, or not found in Zoho at all. Manual items were
+  already excluded from the automatic push; this just makes the human review that still has to
+  happen faster, since a hand-typed SKU/name was read off a box, not confirmed against Zoho.
+- **Removed 26 items across 14 case-insensitive duplicate-SKU groups** (e.g. `GENL-048-White` /
+  `GENL-048-WHITE` / `GENL-048-white` — real, different wattage variants, not true duplicates) from
+  the production catalog — checked against all 3 Shopify product exports first to see if Shopify's
+  own SKU could resolve which one was "correct," but none of the 14 groups are listed on Shopify at
+  all, so there was no canonical reference to go by. A backup of the removed rows was kept before
+  deleting. Still unresolved in Zoho itself — if re-added, these SKUs need a real disambiguating
+  suffix (e.g. wattage) rather than relying on letter-casing.
+
+## 2026-12-15: Auto-created Zoho bins, reference photos, and a "Counted" tab
+
+- **A bin typed in during counting that Zoho doesn't have yet is created there automatically** on an
+  actual "Push to Zoho" (never during a dry-run preview) — under the zone matching the item's
+  Category, confirmed to match Zoho's real zone names exactly (Chandelier, Wall Light, Pendant Light,
+  Floor Lamp, Table Lamp, Ceiling Light, Default Zone, Receiving Zone, Package Zone). Previously a
+  bin Zoho didn't recognize had its quantity silently dropped from the pushed Opening Stock. The
+  "Create Opening Stock" dry-run preview now shows which bins would be created before it happens, and
+  a confirmation step (with a note on how many new bins will be created) stands between dry-run and
+  the real push.
+- **Box Photo / Item Photo** — captured via "+ Add Item" (web and phone) or added/replaced later from
+  the "Counted" tab's expanded row, stored as resized data: URLs. The phone never downloads existing
+  photos as part of its catalog pull (the one field that could meaningfully bloat that payload across
+  tens of thousands of rows) — it only knows a photo exists via `has_box_photo`/`has_item_photo`
+  flags, shown as "Photo already set — choosing a new one replaces it." in the Add/Edit Item form.
+- **New "Counted" tab** (web only) — every item with at least one bin_counts entry, regardless of
+  status, so reviewing what's been touched so far doesn't mean scrolling past the full catalog in
+  "All Items." Same click-to-expand bin breakdown, plus the item's photos.
+- **New "Edit Item" button** on the Item Search card (web and phone) — there had been no way to reach
+  the Edit Item form for an *existing* item at all ("+ Add Item" only ever created new ones); this was
+  the blocking gap found while building the photo-replace flow above.
+
 ## 2026-12-14: Faster sync, hardware back button, and a "Create Opening Stock" button
 
 - **Items/bin_counts sync versions split apart** — a bin count save no longer makes every device

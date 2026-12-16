@@ -146,8 +146,12 @@ app.post('/api/sync', async (req, res, next) => {
     for (const u of updates) {
       const fields = WRITE_FIELDS.filter((f) => f in u);
       if (!fields.length) continue;
+      // A corrected SKU invalidates any cached Zoho check (see zoho_check_status) — clear it so
+      // create-opening-stock treats it as unchecked and looks it up fresh next time, instead of
+      // reusing a result that was for a different SKU entirely.
+      const extraSet = fields.includes('sku') ? `, zoho_check_status = null, zoho_check_name = '', zoho_checked_at = null` : '';
       await client.query(
-        `update items set ${fields.map((f, i) => `${f} = $${i + 2}`).join(', ')} where id = $1`,
+        `update items set ${fields.map((f, i) => `${f} = $${i + 2}`).join(', ')}${extraSet} where id = $1`,
         [u.id, ...fields.map((f) => u[f])],
       );
     }
@@ -197,29 +201,39 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
   try {
     const { rows } = await pool.query(`
       select i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
+             i.zoho_check_status, i.zoho_check_name,
              json_agg(json_build_object('bin_location', bc.bin_location, 'counter_count', bc.counter_count, 'verifier_count', bc.verifier_count)) as bins
       from items i
       join bin_counts bc on bc.item_id = i.id and bc.submitted = 1
-      group by i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source
+      group by i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
+               i.zoho_check_status, i.zoho_check_name
       order by i.item_name
     `);
 
     const result = { synced: [], mismatched: [], manual: [], skipped: [], failed: [] };
     const zoho = createZohoClient();
+    const needsCheck = [];
 
     for (const item of rows) {
       const tag = { sku: item.sku, item_name: item.item_name };
       if (item.source === 'manual') {
+        const manualTag = { ...tag, id: item.id };
         // Never pushed automatically — a manually-typed SKU/name was read off a box by whoever found
         // it, not confirmed against Zoho, so it needs a human to actually reconcile it there first.
-        // This lookup is just to make that review faster: whether the SKU exists in Zoho at all, and
-        // whether Zoho's own name for it matches what was typed here (a mismatch is still worth a
-        // second look even when the SKU itself is real).
-        try {
-          const zItem = await zoho.findItemBySku(item.sku);
-          result.manual.push({ ...tag, zohoFound: !!zItem, zohoName: zItem ? zItem.item_name : null });
-        } catch (ex) {
-          result.manual.push({ ...tag, zohoFound: null, zohoName: null, checkError: ex.message });
+        // Checked against Zoho once and cached (zoho_check_status) rather than on every preview load
+        // — with many manual items, re-checking all of them live on every open would both be slow and
+        // risk Zoho's own API rate limit for no benefit, since the answer for an unchanged SKU never
+        // changes. /api/sync clears the cache when a manual item's sku is actually edited.
+        if (item.zoho_check_status) {
+          result.manual.push({
+            ...manualTag,
+            zohoFound: item.zoho_check_status !== 'not_found' && item.zoho_check_status !== 'error',
+            zohoName: item.zoho_check_name || null,
+            checkError: item.zoho_check_status === 'error' ? 'Last check failed — tap Recheck.' : undefined,
+            cached: true,
+          });
+        } else {
+          needsCheck.push({ id: item.id, tag: manualTag });
         }
         continue;
       }
@@ -261,7 +275,53 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
       }
     }
 
+    // First-time (never-cached) manual items still need a live Zoho lookup — done in small chunks
+    // rather than one at a time (slow) or all at once (bursts every pending lookup at Zoho's API in
+    // the same instant, risking its rate limit for no real benefit once this list is short-lived).
+    const CHUNK = 5;
+    for (let i = 0; i < needsCheck.length; i += CHUNK) {
+      const chunk = needsCheck.slice(i, i + CHUNK);
+      const checked = await Promise.all(chunk.map(async ({ id, tag }) => {
+        let status, zohoName = null, zohoFound = null, checkError;
+        try {
+          const zItem = await zoho.findItemBySku(tag.sku);
+          zohoFound = !!zItem;
+          zohoName = zItem ? zItem.item_name : null;
+          status = zItem
+            ? (zItem.item_name.trim().toLowerCase() === tag.item_name.trim().toLowerCase() ? 'found_match' : 'found_mismatch')
+            : 'not_found';
+        } catch (ex) {
+          status = 'error';
+          checkError = ex.message;
+        }
+        try {
+          await pool.query(
+            `update items set zoho_check_status = $2, zoho_check_name = $3, zoho_checked_at = now() where id = $1`,
+            [id, status, zohoName || ''],
+          );
+        } catch { /* cache write failure shouldn't block showing the result this time around */ }
+        return { ...tag, zohoFound, zohoName, checkError, cached: false };
+      }));
+      result.manual.push(...checked);
+    }
+    result.manual.sort((a, b) => a.item_name.localeCompare(b.item_name));
+
     res.json({ ...result, committed: commit });
+  } catch (ex) { next(ex); }
+});
+
+// Lets a reviewer force a fresh Zoho lookup for one manual item (e.g. after fixing its SKU/name in
+// Zoho itself) without waiting for a sku edit to clear the cache. Just clears the cached columns —
+// the next /api/create-opening-stock preview load does the actual lookup and re-caches the result.
+app.post('/api/recheck-manual-item', async (req, res, next) => {
+  try {
+    const id = req.body?.id;
+    if (!id) return res.status(400).json({ error: 'id is required.' });
+    await pool.query(
+      `update items set zoho_check_status = null, zoho_check_name = '', zoho_checked_at = null where id = $1`,
+      [id],
+    );
+    res.json({ ok: true });
   } catch (ex) { next(ex); }
 });
 

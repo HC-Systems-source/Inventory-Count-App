@@ -2884,14 +2884,17 @@ function renderOpeningStockResult(result) {
     openingStockSection('Mismatched — excluded', result.mismatched, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${r.bins.map((b) => `${esc(b.bin_location)}: Counter ${b.counter_count ?? '—'} / Verifier ${b.verifier_count ?? '—'}`).join(', ')}</li>`),
     openingStockSection('Manual items — excluded, review before handling in Zoho', result.manual, (r) => {
       // Never auto-pushed — whoever typed this in read the SKU/name off a box, not off Zoho itself,
-      // so this is a hint for the human review that still has to happen, not a verdict.
+      // so this is a hint for the human review that still has to happen, not a verdict. The Zoho
+      // lookup is cached server-side (see zoho_check_status in schema.sql) so it only re-runs once
+      // per item instead of on every preview open — Recheck forces a fresh one after a Zoho fix.
       let note;
       if (r.checkError) note = `<span class="text-amber-600">Could not check Zoho: ${esc(r.checkError)}</span>`;
       else if (r.zohoFound === false) note = `<span class="text-red-600">Not found in Zoho — add it there first</span>`;
       else if (r.zohoFound && r.zohoName && r.zohoName.trim().toLowerCase() !== r.item_name.trim().toLowerCase())
         note = `<span class="text-amber-600">Found in Zoho, but named differently there: "${esc(r.zohoName)}"</span>`;
       else note = `<span class="text-emerald-700">Found in Zoho with the same name</span>`;
-      return `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span><br>${note}</li>`;
+      const recheckBtn = `<button type="button" class="ml-2 text-slate-500 underline" data-recheck-manual="${r.id}">Recheck</button>`;
+      return `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span>${recheckBtn}<br>${note}</li>`;
     }),
     openingStockSection('Skipped', result.skipped, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${esc(r.reason)}</li>`),
     openingStockSection('Failed', result.failed, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${esc(r.error)}</li>`),
@@ -2916,6 +2919,21 @@ async function openCreateOpeningStock() {
   }
 }
 $('#btnCreateOpeningStock').addEventListener('click', openCreateOpeningStock);
+$('#osBody').addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('[data-recheck-manual]');
+  if (!btn) return;
+  btn.disabled = true;
+  btn.textContent = 'Rechecking…';
+  try {
+    await apiFetch('/api/recheck-manual-item', { method: 'POST', body: JSON.stringify({ id: Number(btn.dataset.recheckManual) }) });
+    const result = await fetchOpeningStockPreview(false);
+    lastOpeningStockPreview = result;
+    renderOpeningStockResult(result);
+    $('#osPushBtn').disabled = result.synced.length === 0;
+  } catch (ex) {
+    toast(`Could not recheck: ${ex.message}`, 'error');
+  }
+});
 async function pushOpeningStockToZoho() {
   $('#osPushBtn').disabled = true;
   $('#osPushBtn').textContent = 'Pushing…';
