@@ -2882,7 +2882,17 @@ function renderOpeningStockResult(result) {
   const body = [
     openingStockSection(result.committed ? 'Pushed' : 'Ready to push', result.synced, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — qty ${fmt(r.qty)}${r.placeholderRate ? ' <span class="text-amber-600">(no Purchase Price in Zoho — used placeholder rate 1.00)</span>' : ''}${r.newBins?.length ? `<br><span class="text-amber-600">${result.committed ? 'Created' : 'Will create'} ${r.newBins.length} new bin${r.newBins.length === 1 ? '' : 's'} in Zoho: ${r.newBins.map((n) => `${esc(n.bin)} (${esc(n.zone)} zone)`).join(', ')}</span>` : ''}</li>`),
     openingStockSection('Mismatched — excluded', result.mismatched, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${r.bins.map((b) => `${esc(b.bin_location)}: Counter ${b.counter_count ?? '—'} / Verifier ${b.verifier_count ?? '—'}`).join(', ')}</li>`),
-    openingStockSection('Manual items — excluded', result.manual, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span></li>`),
+    openingStockSection('Manual items — excluded, review before handling in Zoho', result.manual, (r) => {
+      // Never auto-pushed — whoever typed this in read the SKU/name off a box, not off Zoho itself,
+      // so this is a hint for the human review that still has to happen, not a verdict.
+      let note;
+      if (r.checkError) note = `<span class="text-amber-600">Could not check Zoho: ${esc(r.checkError)}</span>`;
+      else if (r.zohoFound === false) note = `<span class="text-red-600">Not found in Zoho — add it there first</span>`;
+      else if (r.zohoFound && r.zohoName && r.zohoName.trim().toLowerCase() !== r.item_name.trim().toLowerCase())
+        note = `<span class="text-amber-600">Found in Zoho, but named differently there: "${esc(r.zohoName)}"</span>`;
+      else note = `<span class="text-emerald-700">Found in Zoho with the same name</span>`;
+      return `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span><br>${note}</li>`;
+    }),
     openingStockSection('Skipped', result.skipped, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${esc(r.reason)}</li>`),
     openingStockSection('Failed', result.failed, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${esc(r.error)}</li>`),
   ].join('');

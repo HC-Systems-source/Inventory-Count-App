@@ -209,7 +209,20 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
 
     for (const item of rows) {
       const tag = { sku: item.sku, item_name: item.item_name };
-      if (item.source === 'manual') { result.manual.push(tag); continue; }
+      if (item.source === 'manual') {
+        // Never pushed automatically — a manually-typed SKU/name was read off a box by whoever found
+        // it, not confirmed against Zoho, so it needs a human to actually reconcile it there first.
+        // This lookup is just to make that review faster: whether the SKU exists in Zoho at all, and
+        // whether Zoho's own name for it matches what was typed here (a mismatch is still worth a
+        // second look even when the SKU itself is real).
+        try {
+          const zItem = await zoho.findItemBySku(item.sku);
+          result.manual.push({ ...tag, zohoFound: !!zItem, zohoName: zItem ? zItem.item_name : null });
+        } catch (ex) {
+          result.manual.push({ ...tag, zohoFound: null, zohoName: null, checkError: ex.message });
+        }
+        continue;
+      }
 
       const hasMismatch = item.bins.some(
         (b) => b.counter_count == null || b.verifier_count == null || b.counter_count !== b.verifier_count);
