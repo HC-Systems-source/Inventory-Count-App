@@ -21,6 +21,14 @@ create table if not exists items (
   -- Reference photos captured via "+ Add Item", as data: URLs — null when none was taken.
   box_photo       text,
   item_photo      text,
+  -- Mobile-load optimization (2026-12-16): the phone only pulls 'with_stock' items on its initial
+  -- catalog load instead of the whole ~49k-row catalog — backfilled once from which SKUs showed a
+  -- nonzero Stock On Hand in the last Zoho export, before this app's own count began. An item typed
+  -- in via "+ Add Item" defaults to 'with_stock' (it's being added because it was just physically
+  -- found). A 'no_stock' item that turns out to actually have stock is reachable from the phone via
+  -- "Request Item" (looked up by SKU/ItemRef against the full catalog on the server, then flipped to
+  -- 'with_stock' so it syncs down like any other catalog change).
+  stock_pool      text        not null default 'no_stock' check (stock_pool in ('with_stock', 'no_stock')),
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now()
 );
@@ -29,6 +37,7 @@ alter table items add column if not exists notes text not null default '';
 alter table items add column if not exists created_by text not null default '';
 alter table items add column if not exists box_photo text;
 alter table items add column if not exists item_photo text;
+alter table items add column if not exists stock_pool text not null default 'no_stock' check (stock_pool in ('with_stock', 'no_stock'));
 
 -- SKUs are unique and not case-sensitive (HC-001 = hc-001)
 create unique index if not exists items_sku_nocase on items (lower(sku));

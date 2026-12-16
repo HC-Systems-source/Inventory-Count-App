@@ -8,7 +8,12 @@ import { zoneForCategory } from './bin-zones.mjs';
 
 const PORT = process.env.PORT || 3000;
 const ACCESS_CODE = process.env.ACCESS_CODE;
-const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes', 'created_by', 'box_photo', 'item_photo'];
+// Rollback switch for the mobile-load pool split (2026-12-16): set this Railway variable to '0' to
+// make every client load the full catalog again, same as before — no redeploy needed, since the
+// client already just asks for ?pool=with_stock and otherwise doesn't care whether it got a filtered
+// or full response. A safety valve in case something about the split goes wrong live in the field.
+const STOCK_POOL_ENABLED = process.env.STOCK_POOL_ENABLED !== '0';
+const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes', 'created_by', 'box_photo', 'item_photo', 'stock_pool'];
 // physical_stock is excluded here — it's never written by a client, only computed server-side by
 // the bin_counts_sync_physical_stock trigger (see schema.sql), so a stale client copy can never
 // clobber it.
@@ -42,16 +47,85 @@ app.get('/api/version', async (req, res, next) => {
   } catch (ex) { next(ex); }
 });
 
+// The phone app passes ?include_photos=0 — reference photos are the one field that can grow large
+// per item, and the phone pulls the entire catalog (tens of thousands of rows) on every cold load;
+// leaving them out at the source actually saves the download, not just something done with it after.
+// Safe to omit for any client: pushChanges() only ever sends a field that differs from what that
+// device itself last pulled, so a device that never pulled photos also never pushes them back as
+// null and overwrites a real one set elsewhere.
+// The phone app also passes ?pool=with_stock — its initial catalog load is scoped to the ~8% of
+// items known to actually have stock (see stock_pool in schema.sql), instead of the whole ~49k-row
+// catalog. An item outside that set is still fully in this same table — "Request Item" (below) is
+// how the phone reaches one of those on demand, by SKU/ItemRef, without downloading the rest of them.
 app.get('/api/items', async (req, res, next) => {
   try {
-    const { rows } = await pool.query(`select id, ${FIELDS.join(', ')}, created_at, updated_at from items order by id`);
+    const includePhotos = req.query.include_photos !== '0';
+    // Omitting the photos still leaves a client with no way to tell "no photo" apart from "has one,
+    // just didn't download it" — these two cheap booleans are what let the phone show "this item
+    // already has a photo" without the bytes themselves.
+    const fields = includePhotos ? FIELDS : FIELDS.filter((f) => f !== 'box_photo' && f !== 'item_photo');
+    const extra = includePhotos ? '' : ', (box_photo is not null) as has_box_photo, (item_photo is not null) as has_item_photo';
+    const where = (STOCK_POOL_ENABLED && req.query.pool === 'with_stock') ? `where stock_pool = 'with_stock'` : '';
+    const { rows } = await pool.query(`select id, ${fields.join(', ')}${extra}, created_at, updated_at from items ${where} order by id`);
     res.json(rows);
   } catch (ex) { next(ex); }
 });
 
+// Phone-only: looks up one item anywhere in the full catalog by exact SKU or ItemRef (case-
+// insensitive) — for when a counter has physically found something that isn't in their loaded
+// 'with_stock' set. Promotes it to 'with_stock' so it syncs down like any other catalog change
+// (the normal items_version bump already covers notifying every other connected device too), and
+// hands back the one row directly so the requesting phone can show it immediately rather than
+// waiting for its own next poll. Falls back to a broader Item Name/SKU/ItemRef search against the
+// whole catalog when nothing matches exactly — a counter who only knows the item by name, not its
+// exact SKU, would otherwise have no way to find it at all (the phone's local, partial-match Item
+// Search only ever covers the small loaded 'with_stock' set).
+app.post('/api/request-item', async (req, res, next) => {
+  try {
+    const q = String(req.body?.query || '').trim();
+    if (!q) return res.status(400).json({ error: 'A SKU or ItemRef is required.' });
+    const { rows } = await pool.query(
+      `select id from items where lower(sku) = lower($1) or (item_ref <> '' and lower(item_ref) = lower($1)) limit 1`,
+      [q],
+    );
+    if (!rows.length) {
+      const { rows: matches } = await pool.query(
+        `select id, item_name, sku, item_ref from items
+         where item_name ilike $1 or sku ilike $1 or (item_ref <> '' and item_ref ilike $1)
+         order by item_name limit 20`,
+        [`%${q}%`],
+      );
+      return res.json({ found: false, matches });
+    }
+    const id = rows[0].id;
+    await pool.query(`update items set stock_pool = 'with_stock' where id = $1 and stock_pool <> 'with_stock'`, [id]);
+    const fields = FIELDS.filter((f) => f !== 'box_photo' && f !== 'item_photo');
+    const { rows: itemRows } = await pool.query(
+      `select id, ${fields.join(', ')}, (box_photo is not null) as has_box_photo, (item_photo is not null) as has_item_photo, created_at, updated_at
+       from items where id = $1`,
+      [id],
+    );
+    // A 'no_stock' item can still have bin_counts already (e.g. counted from the web app, which has
+    // no pool restriction, before this one ever got promoted) — bundled here so the requesting phone
+    // has them locally right away instead of waiting on its own bin_counts_version to happen to
+    // change next (promoting an item doesn't itself touch bin_counts, so that poll might not notice).
+    const { rows: binRows } = await pool.query(
+      `select id, ${BC_FIELDS.join(', ')}, created_at, updated_at from bin_counts where item_id = $1 order by id`,
+      [id],
+    );
+    res.json({ found: true, item: itemRows[0], bins: binRows });
+  } catch (ex) { next(ex); }
+});
+
+// Must stay in lockstep with /api/items' own pool filter: the phone's local bin_counts.item_id has a
+// foreign key against its local items table, which only has the 'with_stock' rows in it when scoped
+// — a bin_counts row for anything else would fail that constraint the instant the phone tried to
+// load it, rather than just being a row it happens not to need yet.
 app.get('/api/bin_counts', async (req, res, next) => {
   try {
-    const { rows } = await pool.query(`select id, ${BC_FIELDS.join(', ')}, created_at, updated_at from bin_counts order by id`);
+    const where = (STOCK_POOL_ENABLED && req.query.pool === 'with_stock')
+      ? `where item_id in (select id from items where stock_pool = 'with_stock')` : '';
+    const { rows } = await pool.query(`select id, ${BC_FIELDS.join(', ')}, created_at, updated_at from bin_counts ${where} order by id`);
     res.json(rows);
   } catch (ex) { next(ex); }
 });
