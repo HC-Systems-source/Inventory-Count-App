@@ -957,6 +957,7 @@ app.post('/api/sessions/:id/create-adjustment', async (req, res, next) => {
         notes: batchNotes,
         created_by: createdBy,
         submit: autoSubmit,
+        has_drifted_lines: batchLines.some((l) => l.drifted === true),
         lines: batchLines.map((l) => ({
           sku: l.sku,
           zoho_item_id: l.zoho_item_id,
@@ -965,6 +966,7 @@ app.post('/api/sessions/:id/create-adjustment', async (req, res, next) => {
           zoho_storage_id: l.zoho_storage_id,
           qty: l.delta,
           bin_qty: Math.abs(l.delta),
+          drifted: l.drifted === true,
         })),
       };
 
