@@ -4,7 +4,7 @@ import cors from 'cors';
 import express from 'express';
 import { pool } from './db.js';
 import { createZohoClient } from './zoho-client.mjs';
-import { zoneForCategory } from './bin-zones.mjs';
+import { warehouseHasBins, zoneForBin } from './bin-zones.mjs';
 
 const PORT = process.env.PORT || 3000;
 const ACCESS_CODE = process.env.ACCESS_CODE;
@@ -249,19 +249,22 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
         const locationId = await zoho.resolveLocationId(item.warehouse);
         if (!locationId) { result.skipped.push({ ...tag, reason: `Warehouse "${item.warehouse}" not found in Zoho.` }); continue; }
 
+        const hasBins = warehouseHasBins(item.warehouse);
         const storages = [];
         const newBins = [];
-        for (const b of item.bins) {
-          const zoneName = zoneForCategory(item.category);
-          const r = await zoho.resolveOrCreateStorage(locationId, zoneName, b.bin_location, commit);
-          if (r.storageId) storages.push({ storage_id: r.storageId, in_quantity: String(b.verifier_count) });
-          if (r.created) newBins.push({ bin: b.bin_location, zone: r.zoneName });
-          // r.noZone (no matching zone at all in Zoho) silently drops this one bin's quantity, same
-          // as before — genuinely unresolvable, since there's nowhere to even create it.
+        if (hasBins) {
+          for (const b of item.bins) {
+            const zoneName = zoneForBin(item.warehouse, item.category, b.bin_location);
+            const r = await zoho.resolveOrCreateStorage(locationId, zoneName, b.bin_location, commit);
+            if (r.storageId) storages.push({ storage_id: r.storageId, in_quantity: String(b.verifier_count) });
+            if (r.created) newBins.push({ bin: b.bin_location, zone: r.zoneName });
+            // r.noZone (no matching zone at all in Zoho) silently drops this one bin's quantity, same
+            // as before — genuinely unresolvable, since there's nowhere to even create it.
+          }
+          // Only truly dead when nothing resolved AND nothing could even be created (newBins stays
+          // empty only when every bin's zone itself doesn't exist in Zoho — see resolveOrCreateStorage).
+          if (!storages.length && !newBins.length) { result.skipped.push({ ...tag, reason: 'No resolvable bins in Zoho.' }); continue; }
         }
-        // Only truly dead when nothing resolved AND nothing could even be created (newBins stays
-        // empty only when every bin's zone itself doesn't exist in Zoho — see resolveOrCreateStorage).
-        if (!storages.length && !newBins.length) { result.skipped.push({ ...tag, reason: 'No resolvable bins in Zoho.' }); continue; }
 
         // Same placeholder-rate workaround as zoho-sync.mjs (TEMPORARY, see there) — Zoho rejects
         // the write outright when the item has no Purchase Price on file.

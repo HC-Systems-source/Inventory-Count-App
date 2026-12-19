@@ -8,7 +8,7 @@
 //   node zoho-sync.mjs --sku=HC-ABC-123 --commit   # actually write that one item to Zoho
 import { readFileSync } from 'node:fs';
 import { createZohoClient } from './zoho-client.mjs';
-import { zoneForCategory } from './bin-zones.mjs';
+import { warehouseHasBins, zoneForBin } from './bin-zones.mjs';
 
 function loadEnv() {
   try {
@@ -67,21 +67,24 @@ async function main() {
       // A bin typed in during counting that Zoho doesn't have yet (the app lets counters add one on
       // the spot) is created under the zone matching the item's Category on an actual --commit run —
       // never just dropped, which would otherwise silently under-report this item's Opening Stock.
+      const hasBins = warehouseHasBins(item.warehouse);
       const storages = [];
       let newBins = 0;
-      for (const b of bins) {
-        const zoneName = zoneForCategory(item.category);
-        const r = await zoho.resolveOrCreateStorage(locationId, zoneName, b.bin_location, COMMIT);
-        if (r.storageId) storages.push({ storage_id: r.storageId, in_quantity: String(b.verifier_count) });
-        if (r.created) {
-          newBins++;
-          console.log(r.pending
-            ? `  Bin "${b.bin_location}" not yet in Zoho — will create it under the "${zoneName}" zone on --commit.`
-            : `  Created bin "${b.bin_location}" under the "${zoneName}" zone in Zoho.`);
+      if (hasBins) {
+        for (const b of bins) {
+          const zoneName = zoneForBin(item.warehouse, item.category, b.bin_location);
+          const r = await zoho.resolveOrCreateStorage(locationId, zoneName, b.bin_location, COMMIT);
+          if (r.storageId) storages.push({ storage_id: r.storageId, in_quantity: String(b.verifier_count) });
+          if (r.created) {
+            newBins++;
+            console.log(r.pending
+              ? `  Bin "${b.bin_location}" not yet in Zoho — will create it under the "${zoneName}" zone on --commit.`
+              : `  Created bin "${b.bin_location}" under the "${zoneName}" zone in Zoho.`);
+          }
+          if (r.noZone) console.log(`  SKIP bin "${b.bin_location}" — its zone "${zoneName}" doesn't exist in Zoho.`);
         }
-        if (r.noZone) console.log(`  SKIP bin "${b.bin_location}" — its zone "${zoneName}" doesn't exist in Zoho.`);
+        if (!storages.length && !newBins) { console.log('  SKIP — no resolvable bins.'); summary.skipped++; continue; }
       }
-      if (!storages.length && !newBins) { console.log('  SKIP — no resolvable bins.'); summary.skipped++; continue; }
 
       // Use the item's own Purchase Price, already set in Zoho when it was created (we don't track
       // cost locally). Zoho REJECTS the write outright (HTTP 400, code 2051, "Please enter a
@@ -102,7 +105,9 @@ async function main() {
         console.log('  ->', result.message);
         summary.synced++;
       } else {
-        console.log('  Body:', JSON.stringify({ locations: [{ location_id: locationId, initial_stock: String(item.physical_stock), initial_stock_rate: String(rate), storages }] }, null, 2));
+        const loc = { location_id: locationId, initial_stock: String(item.physical_stock), initial_stock_rate: String(rate) };
+        if (storages.length) loc.storages = storages;
+        console.log('  Body:', JSON.stringify({ locations: [loc] }, null, 2));
         console.log('  (dry run — rerun with --commit to actually push this to Zoho)');
         summary.synced++;
       }

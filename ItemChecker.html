@@ -215,7 +215,7 @@
                entry right after — so the same item can be counted again at a different bin. -->
           <div id="scBinCountsWeb">
             <div class="flex items-center justify-between">
-              <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Bin Counts</div>
+              <div id="scBinCountsHeading" class="text-xs font-semibold uppercase tracking-wide text-slate-500">Bin Counts</div>
               <button id="scBtnAddBin" type="button" class="rounded-md px-2 py-0.5 text-xs font-semibold text-teal-700 hover:bg-teal-50 active:bg-teal-100">
                 + Add new entry
               </button>
@@ -450,9 +450,9 @@
       <label class="block text-sm">
         <span class="font-medium">Category</span>
         <select name="category" id="itemFormCategory" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"></select>
-        <p class="mt-1 text-xs text-slate-500">Picks which zone's bins show up below.</p>
+        <p id="itemFormCatHint" class="mt-1 text-xs text-slate-500">Picks which zone's bins show up below.</p>
       </label>
-      <label class="block text-sm">
+      <label id="itemFormBinField" class="block text-sm">
         <span class="font-medium">Bin Location</span>
         <input name="bin_location" list="binList" autocomplete="off" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
         <datalist id="binList"></datalist>
@@ -622,6 +622,7 @@
           <option value="">Select warehouse…</option>
           <option value="HC WH3 BAESA">HC WH3 BAESA</option>
           <option value="HC WH1 BANAWE">HC WH1 BANAWE</option>
+          <option value="HC WH2 SPEAKER">HC WH2 SPEAKER</option>
         </select>
       </label>
     </div>
@@ -785,8 +786,18 @@ LEFT JOIN (
   GROUP BY item_id
 ) bc ON bc.item_id = i.id;`;
 
-// Bin Location picker for the Item Search tab: hardcoded HC WH3 BAESA bins, grouped by zone,
-// filtered by the item's Category Name (from Zoho). A category with no known zone shows every bin.
+// Bin Location picker for the Item Search tab: warehouse-aware known bins.
+// - HC WH3 BAESA bins are grouped by product-category zone (filtered by the item's Category Name).
+// - HC WH1 BANAWE bins are organized by physical area (Room 503, Showroom Display, Damage Zone,
+//   plus the 3 built-in catch-all zones) rather than product category, so any item category can go
+//   into any Banawe bin.
+// - HC WH2 SPEAKER has no bin tracking in Zoho — bin location inputs are hidden/unavailable when
+//   counting or adding/editing items for this warehouse.
+const KNOWN_WAREHOUSES = ['HC WH3 BAESA', 'HC WH1 BANAWE', 'HC WH2 SPEAKER'];
+const NO_BIN_WAREHOUSES = new Set(['HC WH2 SPEAKER']);
+function warehouseHasBins(warehouse) {
+  return !NO_BIN_WAREHOUSES.has(String(warehouse || '').trim());
+}
 const BIN_ZONES = {
   "Chandelier": ["CH-ALE01-PL-BN01", "CH-ALE01-PL-BN02", "CH-ALE01-PL-BN03", "CH-ALE01-PL-BN04", "CH-ALE01-PL-BN05", "CH-ALE02-PL-BN01", "CH-ALE02-PL-BN02", "CH-ALE02-PL-BN03", "CH-ALE02-PL-BN04", "CH-ALE02-PL-BN05", "CH-ALE02-PL-BN06", "CH-ALE03-PL-BN01", "CH-ALE03-PL-BN02", "CH-ALE03-PL-BN03", "CH-ALE03-PL-BN04", "CH-ALE03-PL-BN05", "CH-ALE03-PL-BN06", "CH-ALE03-PL-BN07", "CH-ALE04-PL-BN01", "CH-ALE04-PL-BN02", "CH-ALE04-PL-BN03", "CH-ALE04-PL-BN04", "CH-ALE04-PL-BN05", "CH-ALE04-PL-BN06", "CH-ALE05-PL-BN01", "CH-ALE05-PL-BN02", "CH-ALE05-PL-BN03", "CH-ALE05-PL-BN04", "CH-ALE05-PL-BN05", "CH-ALE05-PL-BN06", "CH-ALE06-PL-BN01", "CH-ALE06-PL-BN02", "CH-ALE06-PL-BN03", "CH-ALE06-PL-BN04", "CH-ALE06-PL-BN05", "CH-ALE06-PL-BN06", "CH-ALE06-PL-BN07", "CH-ALE07-PL-BN01", "CH-ALE07-PL-BN02", "CH-ALE07-PL-BN03", "CH-ALE07-PL-BN04", "CH-ALE07-PL-BN05", "CH-ALE07-PL-BN06", "CH-ALE08-PL-BN01", "CH-ALE08-PL-BN02", "CH-ALE08-PL-BN03", "CH-ALE08-PL-BN04", "CH-ALE08-PL-BN05", "CH-ALE08-PL-BN06", "CH-ALE08-PL-BN07", "CH-ALE09-PL-BN01", "CH-ALE09-PL-BN02", "CH-ALE09-PL-BN03", "CH-ALE09-PL-BN04", "CH-ALE09-PL-BN05", "CH-ALE09-PL-BN06", "CH-ALE09-PL-BN07", "CH-ALE09-PL-BN08"],
   "Pendant Light": ["PL-ALE01-PLBN01", "PL-ALE01-PLBN02", "PL-ALE01-PLBN03", "PL-ALE01-PLBN04", "PL-ALE01-PLBN05", "PL-ALE01-PLBN06", "PL-ALE01-PLBN07", "PL-ALE02-PLBN01", "PL-ALE02-PLBN02", "PL-ALE02-PLBN03", "PL-ALE02-PLBN04", "PL-ALE02-PLBN05", "PL-ALE02-PLBN06", "PL-ALE02-PLBN07", "PL-ALE03-PLBN01", "PL-ALE03-PLBN02", "PL-ALE03-PLBN03", "PL-ALE03-PLBN04", "PL-ALE03-PLBN05", "PL-ALE03-PLBN06", "PL-ALE03-PLBN07", "PL-ALE04-PLBN01", "PL-ALE04-PLBN02", "PL-ALE04-PLBN03", "PL-ALE04-PLBN04", "PL-ALE04-PLBN05", "PL-ALE04-PLBN06", "PL-ALE04-PLBN07", "PL-ALE05-PLBN01", "PL-ALE05-PLBN02", "PL-ALE05-PLBN03", "PL-ALE05-PLBN04", "PL-ALE05-PLBN05", "PL-ALE05-PLBN06", "PL-ALE05-PLBN07", "PL-ALE05-PLBN08", "PL-ALE05-PLBN09", "PL-ALE06-PLBN01", "PL-ALE06-PLBN02", "PL-ALE06-PLBN03", "PL-ALE06-PLBN04", "PL-ALE06-PLBN05", "PL-ALE06-PLBN06", "PL-ALE07-PLBN01", "PL-ALE07-PLBN02", "PL-ALE07-PLBN03", "PL-ALE07-PLBN04", "PL-ALE07-PLBN05", "PL-ALE07-PLBN06", "PL-ALE08-PLBN01", "PL-ALE08-PLBN02", "PL-ALE08-PLBN03", "PL-ALE08-PLBN04", "PL-ALE08-PLBN05", "PL-ALE08-PLBN06", "MZN2-PL-ALE01-PLBN01", "MZN2-PL-ALE01-PLBN02", "MZN2-PL-ALE01-PLBN03", "MZN2-PL-ALE01-PLBN04", "MZN2-PL-ALE01-PLBN05", "MZN2-PL-ALE01-PLBN06", "MZN2-PL-ALE01-PLBN07", "MZN2-PL-ALE02-PLBN01", "MZN2-PL-ALE02-PLBN02", "MZN2-PL-ALE02-PLBN03", "MZN2-PL-ALE02-PLBN04", "MZN2-PL-ALE02-PLBN05", "MZN2-PL-ALE02-PLBN06", "MZN2-PL-ALE02-PLBN07", "MZN2-PL-ALE03-PLBN01", "MZN2-PL-ALE03-PLBN02", "MZN2-PL-ALE03-PLBN03", "MZN2-PL-ALE03-PLBN04", "MZN2-PL-ALE03-PLBN05", "MZN2-PL-ALE03-PLBN06", "MZN2-PL-ALE03-PLBN07", "MZN2-PL-ALE04-PLBN01", "MZN2-PL-ALE04-PLBN02", "MZN2-PL-ALE04-PLBN03", "MZN2-PL-ALE04-PLBN04", "MZN2-PL-ALE04-PLBN05", "MZN2-PL-ALE04-PLBN06", "MZN2-PL-ALE04-PLBN07"],
@@ -799,7 +810,18 @@ const BIN_ZONES = {
 // that hasn't been shelved into its proper category zone yet (just received, awaiting packing, or
 // not otherwise sorted).
 const DEFAULT_BINS = ['Receiving Zone', 'Package Zone', 'Default Zone'];
-const ALL_BINS = [...DEFAULT_BINS, ...Object.values(BIN_ZONES).flat()];
+const BAESA_BINS = [...DEFAULT_BINS, ...Object.values(BIN_ZONES).flat()];
+// HC WH1 BANAWE — Room 503 layout in Zoho: Row (RW) 1-5 × Rack (RK) 1-9 × Shelf (SF) 1-4 = 180 bins,
+// plus single-bin zones Showroom Display (bin: "Showroom1"), Damage Zone (bin: "Damage Zone"), and
+// the 3 built-in catch-all zones.
+const BANAWE_ROOM_503_BINS = [];
+for (let rw = 1; rw <= 5; rw++) {
+  for (let rk = 1; rk <= 9; rk++) {
+    for (let sf = 1; sf <= 4; sf++) BANAWE_ROOM_503_BINS.push(`RW${rw}RK${rk}SF${sf}`);
+  }
+}
+const BANAWE_BINS = [...DEFAULT_BINS, 'Showroom1', 'Damage Zone', ...BANAWE_ROOM_503_BINS];
+const ALL_BINS = [...new Set([...BAESA_BINS, ...BANAWE_BINS])];
 const CATEGORY_TO_ZONE = {
   'Chandeliers': 'Chandelier',
   'Cluster Chandeliers': 'Chandelier',
@@ -815,8 +837,22 @@ const CATEGORY_TO_ZONE = {
   'Outdoor Table Lamps': 'Table Lamp',
   'Rechargeable Table Lamps': 'Table Lamp',
 };
-function binsForCategory(category) {
+function effectiveWarehouseForItem(itemWarehouse) {
+  return (PHONE_APP && LOCKED_WAREHOUSE) ? LOCKED_WAREHOUSE : String(itemWarehouse || '').trim();
+}
+function knownBinsForWarehouse(warehouse) {
+  const wh = String(warehouse || '').trim();
+  if (!warehouseHasBins(wh)) return [];
+  if (wh === 'HC WH1 BANAWE') return BANAWE_BINS;
+  if (wh === 'HC WH3 BAESA') return BAESA_BINS;
+  return ALL_BINS;
+}
+function binsForItem(warehouse, category) {
+  const wh = String(warehouse || '').trim();
+  if (!warehouseHasBins(wh)) return [];
+  if (wh === 'HC WH1 BANAWE') return BANAWE_BINS;
   const zone = CATEGORY_TO_ZONE[String(category || '').trim()];
+  if (wh === 'HC WH3 BAESA') return zone ? [...DEFAULT_BINS, ...BIN_ZONES[zone]] : BAESA_BINS;
   return zone ? [...DEFAULT_BINS, ...BIN_ZONES[zone]] : ALL_BINS;
 }
 // Grouped by zone so the Add/Edit Item form's Category picker visually matches how the Bin
@@ -1756,17 +1792,32 @@ function suggestions(col) {
     .map((r) => `<option value="${esc(r.v)}">`).join('');
 }
 
-// Bin Location suggestions follow whichever Category is currently picked, same zone filter the
-// Item Search tab's bin entries use — so this form can't offer a wrong-zone bin either.
+// Bin Location suggestions follow whichever Warehouse + Category is currently picked, matching the
+// Item Search tab's bin entries (Banawe shows all Banawe bins; Baesa filters by Category zone;
+// Speaker has no bin tracking, so the Bin Location field is hidden and cleared).
 function refreshItemFormBinList() {
-  $('#binList').innerHTML = binsForCategory(form.category.value).map((b) => `<option value="${esc(b)}">`).join('');
+  const wh = form.warehouse.value.trim();
+  const hasBins = warehouseHasBins(wh);
+  $('#itemFormBinField').classList.toggle('hidden', !hasBins);
+  form.bin_location.disabled = !hasBins;
+  if (!hasBins) form.bin_location.value = '';
+  $('#itemFormCatHint').classList.toggle('hidden', !hasBins || wh === 'HC WH1 BANAWE');
+  $('#binList').innerHTML = hasBins
+    ? binsForItem(wh, form.category.value).map((b) => `<option value="${esc(b)}">`).join('')
+    : '';
 }
 form.category.addEventListener('change', refreshItemFormBinList);
+form.warehouse.addEventListener('input', refreshItemFormBinList);
+form.warehouse.addEventListener('change', refreshItemFormBinList);
 
 function openItemForm(id = null) {
   editingId = id;
   form.reset();
-  $('#warehouseList').innerHTML = suggestions('warehouse');
+  const whSet = new Set([
+    ...KNOWN_WAREHOUSES,
+    ...query("SELECT DISTINCT warehouse AS v FROM items WHERE warehouse <> '' ORDER BY warehouse COLLATE NOCASE").map((x) => x.v),
+  ]);
+  $('#warehouseList').innerHTML = [...whSet].map((w) => `<option value="${esc(w)}">`).join('');
   $('#itemFormCategory').innerHTML = categoryOptionsHtml();
   $('#itemError').classList.add('hidden');
   const r = id ? query('SELECT * FROM items WHERE id = ?', [id])[0] : null;
@@ -1784,7 +1835,7 @@ function openItemForm(id = null) {
     form.notes.value = r.notes;
     form.active.checked = !!r.active;
   } else {
-    form.warehouse.value = 'HC WH3 BAESA'; // the only warehouse this app tracks today
+    form.warehouse.value = (PHONE_APP && LOCKED_WAREHOUSE) ? LOCKED_WAREHOUSE : 'HC WH3 BAESA';
   }
   formBoxPhotoTouched = false;
   formItemPhotoTouched = false;
@@ -1815,7 +1866,7 @@ form.addEventListener('submit', async (e) => {
     const ref = form.item_ref.value.trim();
     const wh = form.warehouse.value.trim();
     const category = form.category.value.trim();
-    const bin = form.bin_location.value.trim();
+    const bin = warehouseHasBins(wh) ? form.bin_location.value.trim() : '';
     const notes = form.notes.value.trim();
     const active = form.active.checked ? 1 : 0;
     if (editingId) {
@@ -2075,10 +2126,16 @@ $$('.tab-btn').forEach((b) => b.addEventListener('click', () => showTab(b.datase
 let currentSearchItemId = null;
 // The SKU/ItemRef typed when a phone search came up empty — what "Request Item" below looks up.
 let requestItemQuery = null;
-// The current item's candidate bins (by category/zone), used to drive the custom Bin Location
-// suggestion dropdown below — a plain <datalist> was unreliable on the Android WebView (the
+// The current item's candidate bins (by warehouse + category/zone), used to drive the custom Bin
+// Location suggestion dropdown below — a plain <datalist> was unreliable on the Android WebView (the
 // suggestion list would collapse mid-scroll/tap), so entries get a hand-rolled filtered list instead.
 let currentItemBins = [];
+// All known bins for the current item's active warehouse, used to decide whether a typed bin gets
+// the "New bin" badge or the "+ Add bin location" dropdown option.
+let currentItemKnownBins = ALL_BINS;
+// False for warehouses with no bin tracking in Zoho (HC WH2 SPEAKER) — hides bin inputs and
+// removes the "pick a bin first" gate on counts and Submit.
+let currentItemHasBins = true;
 // Web app only: a bin entry's fields start locked (read-only) so a stray click/scroll can't change
 // an already-counted value — "Edit" unlocks that one entry until "Done" locks it again. The phone app
 // doesn't use this; its Counter/Verifier role gating already covers accidental edits there.
@@ -2107,31 +2164,33 @@ function binEntryHtml(entry) {
   // A mismatch must be resolved (recount, or the Verifier correcting their own entry) before it can
   // be submitted — submitting it as-is would silently bake a disagreement into Opening Stock instead
   // of forcing the Verifier to double-check the quantity right then.
-  const canSubmit = complete && hasBin && !off && !submitted && (!PHONE_APP || ROLE === 'verifier');
-  // A bin typed in that isn't one of the warehouse's known bins (the zone lists, or the always-on
-  // Receiving/Package/Default zones) — flagged so it's easy to spot during Zoho reconciliation which
+  const binReady = !currentItemHasBins || hasBin;
+  const canSubmit = complete && binReady && !off && !submitted && (!PHONE_APP || ROLE === 'verifier');
+  // A bin typed in that isn't one of the active warehouse's known bins (its zone/room lists, or
+  // the always-on catch-all zones) — flagged so it's easy to spot during Zoho reconciliation which
   // bins were ad hoc vs already set up there.
-  const isNewBin = hasBin && !ALL_BINS.includes(entry.bin_location);
-  // A quantity can't be entered until the bin is picked — a count with no bin reference is
-  // meaningless, and this also matches the existing Submit-time requirement ("Bin Location is
-  // required before submitting") by catching it earlier, right where it's typed.
+  const isNewBin = currentItemHasBins && hasBin && !currentItemKnownBins.includes(entry.bin_location);
+  // For bin-tracked warehouses, a quantity can't be entered until the bin is picked; for binless
+  // warehouses (HC WH2 SPEAKER), counts are unlocked immediately.
   const field = (name, label, flagged, editable, nameCol) => `
     <div>
       <div class="text-xs font-medium text-slate-500">${label}${entry[nameCol] ? ` <span class="font-normal text-slate-400">· ${esc(entry[nameCol])}</span>` : ''}</div>
       <input data-be-col="${name}" data-be-id="${entry.id}" type="number" inputmode="numeric" min="0" step="1"
-        value="${entry[name] === null ? '' : entry[name]}" placeholder="${hasBin ? 'Count' : 'Pick a bin first'}" ${editable && hasBin ? '' : 'disabled'}
-        class="num mt-1 w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm font-semibold focus:outline-none focus:ring-1 focus:ring-teal-500 ${!(editable && hasBin) ? 'bg-slate-100 text-slate-400' : flagged ? 'border-red-300 bg-white text-red-600' : 'border-slate-300 bg-white text-slate-800 focus:border-teal-500'}">
+        value="${entry[name] === null ? '' : entry[name]}" placeholder="${binReady ? 'Count' : 'Pick a bin first'}" ${editable && binReady ? '' : 'disabled'}
+        class="num mt-1 w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm font-semibold focus:outline-none focus:ring-1 focus:ring-teal-500 ${!(editable && binReady) ? 'bg-slate-100 text-slate-400' : flagged ? 'border-red-300 bg-white text-red-600' : 'border-slate-300 bg-white text-slate-800 focus:border-teal-500'}">
     </div>`;
   return `
-    <div class="rounded-xl bg-slate-50 p-2.5 sm:p-3 ring-1 ring-slate-200/60 space-y-2">
+    <div data-be-entry="${entry.id}" class="rounded-xl bg-slate-50 p-2.5 sm:p-3 ring-1 ring-slate-200/60 space-y-2">
       <div class="flex items-center gap-1.5">
+        ${currentItemHasBins ? `
         <div class="relative w-full min-w-0">
           <input autocomplete="off" placeholder="Bin Location" ${webLocked ? 'disabled' : ''}
             data-be-bin="${entry.id}" value="${esc(entry.bin_location)}"
             class="w-full min-w-0 rounded-lg border px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-teal-500 ${webLocked ? 'border-slate-200 bg-slate-100 text-slate-400' : 'border-slate-300 bg-white focus:border-teal-500'}">
           <div data-be-bin-sugg="${entry.id}" class="hidden fixed z-50 max-h-48 overflow-y-auto rounded-lg border border-slate-300 bg-white py-1 text-sm shadow-lg"></div>
           ${isNewBin ? '<span class="mt-1 inline-block rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">New bin</span>' : ''}
-        </div>
+        </div>` : `
+        <div class="w-full min-w-0 text-xs font-medium text-slate-400">No bin location (warehouse-level count)</div>`}
         ${!PHONE_APP ? `
         <button type="button" data-be-toggle-edit="${entry.id}"
           class="shrink-0 rounded-md border px-2 py-1.5 text-xs font-semibold ${webLocked ? 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50' : 'border-teal-700 bg-teal-50 text-teal-800 hover:bg-teal-100'}">${webLocked ? 'Edit' : 'Done'}</button>` : ''}
@@ -2192,7 +2251,7 @@ function renderBinSuggestions(entryId, typed) {
   // missing from the list, or a genuinely new one, without leaving counting stuck on picking from a
   // fixed list. Saved as free text either way (the input always accepted typing); this option mainly
   // makes that discoverable, and confirms the pick the same way choosing a listed bin does.
-  const showAddNew = raw !== '' && !ALL_BINS.some((b) => b.toLowerCase() === q);
+  const showAddNew = raw !== '' && !currentItemKnownBins.some((b) => b.toLowerCase() === q);
   if (!matches.length && !showAddNew) { hideBinSuggestions(entryId); return; }
   const rect = input.getBoundingClientRect();
   box.style.left = `${rect.left}px`;
@@ -2241,17 +2300,17 @@ function renderBinEntries(itemId) {
        AND counter_count IS NOT NULL AND verifier_count IS NOT NULL AND counter_count = verifier_count`,
       [itemId])[0].n;
     const note = matched > 0
-      ? `<p class="text-sm text-slate-500">${matched} bin${matched === 1 ? '' : 's'} already submitted.</p>`
+      ? `<p class="text-sm text-slate-500">${matched} ${currentItemHasBins ? (matched === 1 ? 'bin' : 'bins') : (matched === 1 ? 'count' : 'counts')} already submitted.</p>`
       : '';
     const mismatchHtml = mismatched.map(binEntryHtml).join('');
     const draftsHtml = drafts.map(binEntryHtml).join('');
     const combined = note + mismatchHtml + draftsHtml;
-    $('#scBinEntries').innerHTML = combined ? combined : `<p class="text-sm text-slate-400">No bins counted yet.</p>`;
+    $('#scBinEntries').innerHTML = combined ? combined : `<p class="text-sm text-slate-400">${currentItemHasBins ? 'No bins counted yet.' : 'No counts yet.'}</p>`;
   } else {
     const entries = query('SELECT * FROM bin_counts WHERE item_id = ? ORDER BY id', [itemId]);
     $('#scBinEntries').innerHTML = entries.length
       ? entries.map(binEntryHtml).join('')
-      : `<p class="text-sm text-slate-400">No bins counted yet.</p>`;
+      : `<p class="text-sm text-slate-400">${currentItemHasBins ? 'No bins counted yet.' : 'No counts yet.'}</p>`;
   }
 }
 
@@ -2262,12 +2321,13 @@ function refreshEntrySubmitState(entryId) {
   const v = $(`[data-be-col="verifier_count"][data-be-id="${entryId}"]`);
   const bin = $(`[data-be-bin="${entryId}"]`);
   const btn = $(`[data-be-submit="${entryId}"]`);
-  if (!c || !v || !bin || !btn) return;
+  if (!c || !v || !btn || (currentItemHasBins && !bin)) return;
   if (btn.dataset.beSubmitted === '1') return; // already submitted — stays disabled regardless of edits
   if (PHONE_APP && ROLE !== 'verifier') return; // only the Verifier device can ever enable Submit
   const cv = parseCount(c.value), vv = parseCount(v.value);
   const mismatch = cv !== undefined && cv !== null && vv !== undefined && vv !== null && cv !== vv;
-  const ok = c.value.trim() !== '' && v.value.trim() !== '' && bin.value.trim() !== '' && !mismatch;
+  const binOk = !currentItemHasBins || bin.value.trim() !== '';
+  const ok = c.value.trim() !== '' && v.value.trim() !== '' && binOk && !mismatch;
   btn.disabled = !ok;
   btn.classList.toggle('bg-teal-700', ok);
   btn.classList.toggle('text-white', ok);
@@ -2346,7 +2406,7 @@ async function submitBinEntry(entryId) {
   const cInput = $(`[data-be-col="counter_count"][data-be-id="${entryId}"]`);
   const vInput = $(`[data-be-col="verifier_count"][data-be-id="${entryId}"]`);
   const binInput = $(`[data-be-bin="${entryId}"]`);
-  if (!cInput || !vInput || !binInput) return;
+  if (!cInput || !vInput || (currentItemHasBins && !binInput)) return;
   const c = parseCount(cInput.value);
   const v = parseCount(vInput.value);
   if (c === undefined || v === undefined) {
@@ -2358,8 +2418,8 @@ async function submitBinEntry(entryId) {
     toast('Counter and Verifier counts do not match — recheck the quantity before submitting.', 'error');
     return;
   }
-  const bin = binInput.value.trim();
-  if (bin === '') {
+  const bin = currentItemHasBins ? binInput.value.trim() : '';
+  if (currentItemHasBins && bin === '') {
     toast('Bin Location is required before submitting.', 'error');
     binInput.focus();
     return;
@@ -2376,7 +2436,7 @@ async function submitBinEntry(entryId) {
   render();
   renderBinEntries(currentSearchItemId);
   refreshSearchCardStatus();
-  toast('Bin entry submitted');
+  toast(currentItemHasBins ? 'Bin entry submitted' : 'Count submitted');
 }
 
 function refreshSearchCardStatus() {
@@ -2396,9 +2456,13 @@ function renderSearchCard(r, setFocus = true) {
   $('#scName').textContent = r.item_name;
   $('#scSku').textContent = r.sku;
   $('#scRef').textContent = r.item_ref || '—';
+  const effWh = effectiveWarehouseForItem(r.warehouse);
   $('#scWh').textContent = r.warehouse || '—';
-  $('#scCategory').textContent = r.category || 'Not set — showing every bin';
-  currentItemBins = binsForCategory(r.category);
+  currentItemHasBins = warehouseHasBins(effWh);
+  $('#scBinCountsHeading').textContent = currentItemHasBins ? 'Bin Counts' : 'Counts';
+  $('#scCategory').textContent = r.category || ((effWh === 'HC WH3 BAESA' || !effWh) ? 'Not set — showing every bin' : '—');
+  currentItemBins = binsForItem(effWh, r.category);
+  currentItemKnownBins = knownBinsForWarehouse(effWh);
   $('#scPhys').textContent = fmt(r.physical_stock);
   $('#scNotesBox').classList.toggle('hidden', !r.notes);
   $('#scNotes').textContent = r.notes || '';
@@ -2434,17 +2498,20 @@ async function addBinEntry() {
   renderBinEntries(currentSearchItemId);
   refreshSearchCardStatus();
   setTimeout(() => {
-    // Bin Location, not Counter — a quantity can't be typed until the bin is picked.
-    const inputs = $$('#scBinEntries [data-be-bin]');
-    const last = inputs[inputs.length - 1];
+    const entries = $$('#scBinEntries [data-be-entry]');
+    const last = entries[entries.length - 1];
     if (!last) return;
+    const lastId = Number(last.dataset.beEntry);
     if (!PHONE_APP) {
       // A freshly added entry is obviously meant to be typed into right away — start it unlocked
       // instead of making the user immediately tap "Edit" on the thing they just created.
-      unlockedBinEntries.add(Number(last.dataset.beBin));
+      unlockedBinEntries.add(lastId);
       renderBinEntries(currentSearchItemId);
     }
-    const toFocus = $(`[data-be-bin="${last.dataset.beBin}"]`);
+    const toFocus = currentItemHasBins
+      ? $(`[data-be-bin="${lastId}"]`)
+      : ($(`[data-be-col="counter_count"][data-be-id="${lastId}"]:not([disabled])`)
+        || $(`[data-be-col="verifier_count"][data-be-id="${lastId}"]:not([disabled])`));
     if (toFocus) toFocus.focus();
   }, 50);
 }
@@ -2833,8 +2900,12 @@ function exportZohoOpeningBalance() {
   if (!rows.length) { toast('No submitted bin counts to export yet.', 'error'); return; }
   // Opening Stock Value is left blank — we don't track unit cost, so Zoho fills it in from the
   // item's own Purchase Price during import.
-  const aoa = [ZOHO_OB_HEADERS, ...rows.map((r) => [r.item_name, r.sku, r.physical_stock, '', 'FALSE',
-    'FALSE', 'TRUE', r.warehouse, '', '', '', '', '', r.bin_location, r.verifier_count, ''])];
+  const aoa = [ZOHO_OB_HEADERS, ...rows.map((r) => {
+    const hasBins = warehouseHasBins(r.warehouse);
+    return [r.item_name, r.sku, r.physical_stock, '', 'FALSE', 'FALSE',
+      hasBins ? 'TRUE' : 'FALSE', r.warehouse, '', '', '', '', '',
+      hasBins ? r.bin_location : '', hasBins ? r.verifier_count : '', ''];
+  })];
   const csv = XLSX.utils.sheet_to_csv(XLSX.utils.aoa_to_sheet(aoa));
   download(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), `Zoho_OpeningBalance_${today()}.csv`);
   toast(`Exported ${fmt(rows.length)} bin rows for Zoho`);

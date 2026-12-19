@@ -117,7 +117,9 @@ export function createZohoClient(env = process.env) {
   }
 
   async function pushOpeningStock(zohoItemId, { locationId, initialStock, rate, storages }) {
-    const body = { locations: [{ location_id: locationId, initial_stock: String(initialStock), initial_stock_rate: String(rate), storages }] };
+    const loc = { location_id: locationId, initial_stock: String(initialStock), initial_stock_rate: String(rate) };
+    if (storages && storages.length) loc.storages = storages;
+    const body = { locations: [loc] };
     const result = await call(`/inventory/v1/variants/${zohoItemId}/openingstock`, { method: 'PUT', body: JSON.stringify(body) });
     return { body, result };
   }
