@@ -85,6 +85,7 @@
         </div>
       </div>
       <button id="btnCreateOpeningStock" class="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs sm:text-sm font-medium hover:bg-white/20 active:bg-white/30">Create Opening Stock</button>
+      <button id="btnGenerateAdjustment" class="hidden rounded-lg bg-amber-400 px-2.5 py-1.5 text-xs sm:text-sm font-semibold text-slate-900 hover:bg-amber-300 active:bg-amber-200">Generate Inventory Adjustment</button>
       <button id="btnAdd" class="hidden rounded-lg bg-white px-3 py-1.5 text-sm font-semibold text-teal-800 hover:bg-teal-50 sm:block">+ Add Item</button>
       <button id="btnSignOut" class="hidden rounded-lg px-2.5 py-1.5 text-xs sm:text-sm font-medium text-teal-50 hover:bg-white/10">Sign out</button>
     </div>
@@ -92,6 +93,22 @@
 </header>
 
 <main class="mx-auto max-w-7xl px-3 sm:px-4 pb-24 pt-3 sm:pt-5 overflow-x-hidden">
+
+  <!-- Count Session Bar (web only, online mode): defaults to Opening Stock so the cutover workflow
+       stays untouched; lets admins open per-warehouse Cycle Count / End-of-Month Count sessions
+       (Option 2: 1 active open Cycle/EOM session per warehouse) and switch between them cleanly. -->
+  <div id="sessionBar" class="mb-3 hidden flex-wrap items-center gap-2 rounded-xl bg-white px-3 py-2.5 text-sm shadow-sm ring-1 ring-slate-200">
+    <span id="sessionModeBadge" class="rounded-full bg-teal-100 px-2.5 py-0.5 text-xs font-semibold text-teal-800">Opening Stock</span>
+    <span id="sessionStatusBadge" class="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">OPEN</span>
+    <select id="sessionSelect" aria-label="Active Count Session" class="min-w-[220px] flex-1 sm:flex-none rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-800 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"></select>
+    <span id="sessionMetaText" class="text-xs text-slate-500"></span>
+    <div class="ml-auto flex flex-wrap items-center gap-1.5">
+      <button id="btnCaptureBaseline" type="button" class="hidden rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">Snapshot Stock</button>
+      <button id="btnSessionFreeze" type="button" class="hidden rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100">Freeze</button>
+      <button id="btnSessionClose" type="button" class="hidden rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50">Close Session</button>
+      <button id="btnNewSession" type="button" class="rounded-lg bg-teal-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800">+ New Cycle / EOM Session</button>
+    </div>
+  </div>
 
   <!-- Segmented tabs: moved down here (below the header, above the search bar) so the header stays
        just title + sync pill + toolbar. Full-width 2-tab bar on phones, inline on desktop. -->
@@ -594,6 +611,119 @@
   </div>
 </div>
 
+<!-- New Cycle Count / End-of-Month Count Session modal (Option 2: 1 active open session per warehouse) -->
+<div id="newSessionModal" class="modal-bg fixed inset-0 z-40 hidden items-center justify-center p-4">
+  <form id="newSessionForm" class="w-full max-w-md rounded-xl bg-white shadow-xl" novalidate>
+    <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+      <h2 class="text-lg font-semibold">New Cycle / End-of-Month Session</h2>
+      <button type="button" data-close aria-label="Close" class="-mr-2 rounded-lg px-2 text-2xl leading-none text-slate-400 hover:bg-slate-100">×</button>
+    </div>
+    <div class="space-y-3 px-5 py-4 text-sm">
+      <p class="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+        Does not affect the Opening Stock cutover session. Each warehouse can have 1 active Cycle/EOM session at a time — phones logged into that warehouse automatically switch into it.
+      </p>
+      <label class="block">
+        <span class="font-medium">Count Mode <span class="text-red-500">*</span></span>
+        <select name="mode" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+          <option value="cycle_count">Cycle Count (spot / zone count — counted items only)</option>
+          <option value="eom_count">End-of-Month Count (full count + uncounted stock checklist)</option>
+        </select>
+      </label>
+      <label class="block">
+        <span class="font-medium">Warehouse <span class="text-red-500">*</span></span>
+        <select name="warehouse_scope" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+          <option value="HC WH3 BAESA">HC WH3 BAESA (bin-tracked)</option>
+          <option value="HC WH1 BANAWE">HC WH1 BANAWE (bin-tracked)</option>
+          <option value="HC WH2 SPEAKER">HC WH2 SPEAKER (no bin tracking)</option>
+        </select>
+      </label>
+      <label class="block">
+        <span class="font-medium">Session Name <span class="text-red-500">*</span></span>
+        <input name="name" type="text" placeholder="e.g. EOM Count · HC WH1 BANAWE · Jan 2027" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+      </label>
+      <label class="block">
+        <span class="font-medium">Count Date</span>
+        <input name="count_date" type="date" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+      </label>
+      <label class="block">
+        <span class="font-medium">Notes</span>
+        <textarea name="notes" rows="2" placeholder="Optional scope notes (e.g. Chandeliers zone or full EOM)" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"></textarea>
+      </label>
+      <p id="newSessionError" class="hidden rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700"></p>
+    </div>
+    <div class="flex justify-end gap-2 border-t border-slate-100 px-5 py-3">
+      <button type="button" data-close class="rounded-lg px-4 py-2 text-sm hover:bg-slate-100">Cancel</button>
+      <button type="submit" id="newSessionSubmit" class="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800">Create Session</button>
+    </div>
+  </form>
+</div>
+
+<!-- Generate Inventory Adjustment (Inventory Subsystem) modal: Cycle Count / End-of-Month variance
+     preview with live Zoho drift check, IA-1 cross-warehouse transfer warnings, whole-SKU batching,
+     and idempotent handoff straight into Inventory-Subsystem's IA guardrails & approval queue. -->
+<div id="adjustmentModal" class="modal-bg fixed inset-0 z-40 hidden items-center justify-center p-4">
+  <div class="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-xl bg-white shadow-xl">
+    <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+      <div>
+        <h2 id="adjTitle" class="text-lg font-semibold">Generate Inventory Adjustment (Inventory Subsystem)</h2>
+        <p id="adjSummary" class="text-sm text-slate-500">Checking live Zoho stock…</p>
+      </div>
+      <button type="button" data-close aria-label="Close" class="-mr-2 rounded-lg px-2 text-2xl leading-none text-slate-400 hover:bg-slate-100">×</button>
+    </div>
+    <div class="border-b border-slate-100 bg-slate-50/70 px-5 py-3 text-xs">
+      <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <label class="block">
+          <span class="font-semibold text-slate-600">Reason Code (Subsystem) *</span>
+          <select id="adjReason" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-500 focus:outline-none"></select>
+        </label>
+        <label id="adjSubReasonWrap" class="hidden block">
+          <span class="font-semibold text-slate-600">Sub-reason</span>
+          <select id="adjSubReason" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-500 focus:outline-none"></select>
+        </label>
+        <label id="adjAccountWrap" class="hidden block">
+          <span class="font-semibold text-slate-600">Account</span>
+          <select id="adjAccount" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-500 focus:outline-none"></select>
+        </label>
+        <label id="adjBranchWrap" class="hidden block">
+          <span class="font-semibold text-slate-600">Branch</span>
+          <select id="adjBranch" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-500 focus:outline-none"></select>
+        </label>
+        <label class="block">
+          <span class="font-semibold text-slate-600">Adjustment Date</span>
+          <input id="adjDate" type="date" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-500 focus:outline-none">
+        </label>
+        <label class="block sm:col-span-2">
+          <span class="font-semibold text-slate-600">Notes</span>
+          <input id="adjNotes" type="text" placeholder="Optional remarks attached to the Inventory Subsystem request" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-500 focus:outline-none">
+        </label>
+      </div>
+      <div class="mt-2.5 flex flex-wrap items-center gap-4 text-xs text-slate-700">
+        <label class="flex items-center gap-1.5">
+          <input id="adjAutoSubmit" type="checkbox" checked class="rounded border-slate-300 text-teal-700 focus:ring-teal-500">
+          <span>Auto-submit to guardrails &amp; approval queue (batches ≤ 25 lines; larger stay Draft)</span>
+        </label>
+        <label class="flex items-center gap-1.5">
+          <input id="adjIncludeDrifted" type="checkbox" class="rounded border-slate-300 text-teal-700 focus:ring-teal-500">
+          <span>Include drifted SKUs (use live Zoho stock)</span>
+        </label>
+        <label class="flex items-center gap-1.5">
+          <input id="adjFreezeSession" type="checkbox" class="rounded border-slate-300 text-teal-700 focus:ring-teal-500">
+          <span>Freeze session after creating IA</span>
+        </label>
+      </div>
+    </div>
+    <div id="adjBody" class="flex-1 space-y-4 overflow-auto px-5 py-3 text-sm"></div>
+    <div class="flex items-center justify-between gap-3 border-t border-slate-100 px-5 py-3">
+      <p class="text-xs text-slate-400">Creates native IA requests in Inventory Subsystem — all IA guardrails &amp; Approver sign-off run there before Zoho is updated.</p>
+      <div class="flex shrink-0 gap-2">
+        <button type="button" id="adjRefreshBtn" class="rounded-lg border border-slate-300 px-3 py-2 text-sm hover:bg-slate-50">Refresh Preview</button>
+        <button type="button" data-close class="rounded-lg px-4 py-2 text-sm hover:bg-slate-100">Close</button>
+        <button type="button" id="adjCreateBtn" disabled class="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-40">Create Inventory Adjustment</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Sign-in (shared mode) -->
 <div id="loginView" class="fixed inset-0 z-50 hidden items-center justify-center bg-[#f5f3fb] p-4">
   <form id="loginForm" class="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl ring-1 ring-slate-200" novalidate>
@@ -705,28 +835,31 @@ BEGIN
 END;
 -- One row per bin an item was actually found/counted in; an item can span several bins.
 CREATE TABLE IF NOT EXISTS bin_counts (
-  id              INTEGER PRIMARY KEY AUTOINCREMENT,
-  item_id         INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
-  bin_location    TEXT    NOT NULL DEFAULT '',
-  counter_count   INTEGER CHECK (counter_count >= 0),
-  verifier_count  INTEGER CHECK (verifier_count >= 0),
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id              INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  session_id           INTEGER,
+  warehouse            TEXT    NOT NULL DEFAULT '',
+  bin_location         TEXT    NOT NULL DEFAULT '',
+  counter_count        INTEGER CHECK (counter_count >= 0),
+  verifier_count       INTEGER CHECK (verifier_count >= 0),
   -- Name typed in at login by the phone device that last saved each count — blank on the web app,
   -- which has no per-device login identity.
-  counter_name    TEXT    NOT NULL DEFAULT '',
-  verifier_name   TEXT    NOT NULL DEFAULT '',
+  counter_name         TEXT    NOT NULL DEFAULT '',
+  verifier_name        TEXT    NOT NULL DEFAULT '',
   -- Migration physical count: how much of this bin's count is already committed elsewhere, so the
   -- full physical count can still be recorded ("bilangin lahat") while the Zoho Opening Balance
   -- export knows to hold back what isn't actually free stock. Independent of counter_count/
   -- verifier_count — not cross-validated against them.
-  commitment_type  TEXT    NOT NULL DEFAULT 'none' CHECK (commitment_type IN ('none','reserved','for_release')),
-  commitment_qty   INTEGER CHECK (commitment_qty >= 0),
-  commitment_ref   TEXT    NOT NULL DEFAULT '',
-  commitment_notes TEXT    NOT NULL DEFAULT '',
+  commitment_type      TEXT    NOT NULL DEFAULT 'none' CHECK (commitment_type IN ('none','reserved','for_release')),
+  commitment_qty       INTEGER CHECK (commitment_qty >= 0),
+  commitment_ref       TEXT    NOT NULL DEFAULT '',
+  commitment_notes     TEXT    NOT NULL DEFAULT '',
   -- Set once the mobile app's "Submit" is tapped, so that entry stops showing in its draft list
   -- there (the web app's All Items / Item Search views keep showing it either way).
-  submitted       INTEGER NOT NULL DEFAULT 0 CHECK (submitted IN (0,1)),
-  created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
-  updated_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+  submitted            INTEGER NOT NULL DEFAULT 0 CHECK (submitted IN (0,1)),
+  adjustment_export_id INTEGER,
+  created_at           TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at           TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE TRIGGER IF NOT EXISTS trg_bin_counts_updated AFTER UPDATE ON bin_counts
 BEGIN
@@ -838,7 +971,12 @@ const CATEGORY_TO_ZONE = {
   'Rechargeable Table Lamps': 'Table Lamp',
 };
 function effectiveWarehouseForItem(itemWarehouse) {
-  return (PHONE_APP && LOCKED_WAREHOUSE) ? LOCKED_WAREHOUSE : String(itemWarehouse || '').trim();
+  if (PHONE_APP && LOCKED_WAREHOUSE) return LOCKED_WAREHOUSE;
+  const s = typeof currentSessionObj === 'function' ? currentSessionObj() : null;
+  if (s && s.mode !== 'opening_stock' && s.warehouse_scope && s.warehouse_scope !== 'ALL') {
+    return s.warehouse_scope;
+  }
+  return String(itemWarehouse || '').trim();
 }
 function knownBinsForWarehouse(warehouse) {
   const wh = String(warehouse || '').trim();
@@ -915,10 +1053,40 @@ let SQL, db;
 // snapshot/bcSnapshot: id -> FIELDS/BC_FIELDS values as last loaded from the server; local edits are diffed against them.
 // itemsVersion/binCountsVersion are tracked separately so a bin count save (constant during an actual
 // count) never has to reload the whole item catalog too — see pull().
-const sync = { snapshot: new Map(), bcSnapshot: new Map(), itemsVersion: null, binCountsVersion: null, dirty: false, online: true };
+const sync = { snapshot: new Map(), bcSnapshot: new Map(), itemsVersion: null, binCountsVersion: null, sessionsVersion: null, dirty: false, online: true };
+// Count Sessions state (Option 2: 1 active Cycle/EOM session per warehouse, while Opening Stock
+// stays the untouched default cutover session).
+const sessionsState = {
+  list: [],
+  activeByWarehouse: {},
+  openingStockSessionId: null,
+  openingStockLocked: false,
+  subsystemConfigured: false,
+  subsystemPublicUrl: '',
+};
+let currentSessionId = null;
+function currentSessionObj() {
+  if (currentSessionId == null) return null;
+  return sessionsState.list.find((s) => Number(s.id) === Number(currentSessionId)) || null;
+}
+function isCurrentSessionLocked() {
+  const s = currentSessionObj();
+  return !!(s && s.status !== 'open');
+}
+function resolvePhoneSessionId() {
+  if (LOCKED_WAREHOUSE && sessionsState.activeByWarehouse[LOCKED_WAREHOUSE]) {
+    return Number(sessionsState.activeByWarehouse[LOCKED_WAREHOUSE]);
+  }
+  return sessionsState.openingStockSessionId;
+}
+function modeLabel(mode) {
+  if (mode === 'cycle_count') return 'Cycle Count';
+  if (mode === 'eom_count') return 'End-of-Month';
+  return 'Opening Stock';
+}
 let syncInFlight = null; // the one sync run currently in progress, if any — see ensureSynced()
 const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes', 'created_by', 'box_photo', 'item_photo', 'stock_pool'];
-const BC_FIELDS = ['item_id', 'bin_location', 'counter_count', 'verifier_count', 'counter_name', 'verifier_name', 'commitment_type', 'commitment_qty', 'commitment_ref', 'commitment_notes', 'submitted'];
+const BC_FIELDS = ['item_id', 'session_id', 'warehouse', 'bin_location', 'counter_count', 'verifier_count', 'counter_name', 'verifier_name', 'commitment_type', 'commitment_qty', 'commitment_ref', 'commitment_notes', 'submitted'];
 const state = { search: '', active: 'all', status: 'all', source: 'all', sortCol: 'item_name', sortDir: 'asc' };
 // Desktop "All Items" table: the item row currently expanded inline to show its bin breakdown
 // (summarizing what's been counted on the mobile app), or null if none is expanded.
@@ -1046,6 +1214,9 @@ function ensureSchema(d) {
   if (!cols.includes('stock_pool')) d.exec(`ALTER TABLE items ADD COLUMN stock_pool TEXT NOT NULL DEFAULT 'no_stock' CHECK (stock_pool IN ('with_stock','no_stock'))`);
   const bcCols = d.exec('PRAGMA table_info(bin_counts)')[0].values.map((c) => c[1]);
   if (!bcCols.includes('submitted')) d.exec('ALTER TABLE bin_counts ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0');
+  if (!bcCols.includes('session_id')) d.exec('ALTER TABLE bin_counts ADD COLUMN session_id INTEGER');
+  if (!bcCols.includes('warehouse')) d.exec("ALTER TABLE bin_counts ADD COLUMN warehouse TEXT NOT NULL DEFAULT ''");
+  if (!bcCols.includes('adjustment_export_id')) d.exec('ALTER TABLE bin_counts ADD COLUMN adjustment_export_id INTEGER');
   for (const c of ['counter_name', 'verifier_name', 'commitment_ref', 'commitment_notes']) {
     if (!bcCols.includes(c)) d.exec(`ALTER TABLE bin_counts ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
   }
@@ -1092,8 +1263,81 @@ async function apiFetch(path, opts = {}) {
   return res.status === 204 ? null : res.json();
 }
 async function fetchVersion() {
-  const { items_version, bin_counts_version } = await apiFetch('/api/version');
-  return { itemsVersion: items_version, binCountsVersion: bin_counts_version };
+  const { items_version, bin_counts_version, sessions_version } = await apiFetch('/api/version');
+  return { itemsVersion: items_version, binCountsVersion: bin_counts_version, sessionsVersion: sessions_version ?? 0 };
+}
+async function fetchSessions() {
+  const data = await apiFetch('/api/sessions');
+  sessionsState.list = data.sessions || [];
+  sessionsState.activeByWarehouse = data.activeByWarehouse || {};
+  sessionsState.openingStockSessionId = data.openingStockSessionId ?? null;
+  sessionsState.openingStockLocked = !!data.openingStockLocked;
+  sessionsState.subsystemConfigured = !!data.subsystemConfigured;
+  sessionsState.subsystemPublicUrl = data.subsystemPublicUrl || '';
+  if (PHONE_APP) {
+    currentSessionId = resolvePhoneSessionId();
+  } else {
+    const exists = currentSessionId != null && sessionsState.list.some((s) => Number(s.id) === Number(currentSessionId));
+    if (!exists) currentSessionId = sessionsState.openingStockSessionId ?? (sessionsState.list[0] ? Number(sessionsState.list[0].id) : null);
+  }
+  renderSessionUI();
+  return data;
+}
+function updatePhonePill() {
+  if (!PHONE_APP || !LOCKED_WAREHOUSE) return;
+  const pill = $('#roleWarehousePill');
+  const s = currentSessionObj();
+  const modeSuffix = s && s.mode !== 'opening_stock' ? ` · ${modeLabel(s.mode)}: ${s.name}` : '';
+  pill.textContent = `${ROLE === 'verifier' ? 'Verifier' : 'Counter'} · ${USER_NAME} · ${LOCKED_WAREHOUSE}${modeSuffix}`;
+  pill.classList.remove('hidden');
+}
+function renderSessionUI() {
+  updatePhonePill();
+  const s = currentSessionObj();
+  const isCycleOrEom = !!(s && s.mode !== 'opening_stock');
+  if (PHONE_APP || !ONLINE) {
+    $('#sessionBar').classList.add('hidden');
+    $('#btnGenerateAdjustment').classList.add('hidden');
+    return;
+  }
+  $('#sessionBar').classList.remove('hidden');
+  $('#sessionBar').classList.add('flex');
+  $('#sessionSelect').innerHTML = sessionsState.list.map((sess) => {
+    const whPart = sess.warehouse_scope && sess.warehouse_scope !== 'ALL' ? ` · ${sess.warehouse_scope}` : '';
+    const statusPart = sess.status !== 'open' ? ` [${sess.status.toUpperCase()}]` : '';
+    return `<option value="${sess.id}" ${Number(sess.id) === Number(currentSessionId) ? 'selected' : ''}>${esc(sess.name)}${esc(whPart)}${esc(statusPart)}</option>`;
+  }).join('');
+
+  const modeEl = $('#sessionModeBadge');
+  const statusEl = $('#sessionStatusBadge');
+  if (s) {
+    modeEl.textContent = modeLabel(s.mode);
+    modeEl.className = s.mode === 'eom_count'
+      ? 'rounded-full bg-purple-100 px-2.5 py-0.5 text-xs font-semibold text-purple-800'
+      : s.mode === 'cycle_count'
+        ? 'rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-800'
+        : 'rounded-full bg-teal-100 px-2.5 py-0.5 text-xs font-semibold text-teal-800';
+    statusEl.textContent = String(s.status || 'open').toUpperCase();
+    statusEl.className = s.status === 'open'
+      ? 'rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700'
+      : s.status === 'frozen'
+        ? 'rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800'
+        : 'rounded-full bg-slate-200 px-2 py-0.5 text-xs font-semibold text-slate-600';
+    const metaBits = [];
+    if (s.submitted_count) metaBits.push(`${fmt(s.submitted_count)} submitted`);
+    if (isCycleOrEom && s.baseline_count) metaBits.push(`${fmt(s.baseline_count)} baseline rows`);
+    if (isCycleOrEom && s.export_count) metaBits.push(`${fmt(s.export_count)} IA exported`);
+    $('#sessionMetaText').textContent = metaBits.join(' · ');
+  }
+
+  // Toggle primary Zoho/Subsystem action buttons strictly by session mode so Opening Stock stays
+  // completely isolated from Cycle/EOM Inventory Adjustments.
+  $('#btnCreateOpeningStock').classList.toggle('hidden', isCycleOrEom || sessionsState.openingStockLocked);
+  $('#btnGenerateAdjustment').classList.toggle('hidden', !isCycleOrEom);
+  $('#btnCaptureBaseline').classList.toggle('hidden', !isCycleOrEom || !s || s.status === 'closed');
+  $('#btnSessionFreeze').classList.toggle('hidden', !isCycleOrEom || !s || s.status === 'closed');
+  if (s && isCycleOrEom) $('#btnSessionFreeze').textContent = s.status === 'frozen' ? 'Reopen' : 'Freeze';
+  $('#btnSessionClose').classList.toggle('hidden', !isCycleOrEom || !s || s.status === 'closed');
 }
 async function fetchItems() {
   // Phone never downloads reference photos as part of the catalog pull — it's the one field that
@@ -1124,13 +1368,20 @@ async function fetchBinCounts() {
   // Must stay in lockstep with fetchItems' own pool filter — bin_counts.item_id is a foreign key
   // against the local items table, which only has 'with_stock' rows in it on the phone; a bin_counts
   // row for anything else would fail that constraint the instant it tried to load, not just be one
-  // it happens not to need yet.
-  const rows = await apiFetch(`/api/bin_counts${PHONE_APP ? '?pool=with_stock' : ''}`);
+  // it happens not to need yet. Scoped to currentSessionId so Opening Stock and Cycle/EOM sessions
+  // never mix in the local SQLite database.
+  const qs = [];
+  if (PHONE_APP) qs.push('pool=with_stock');
+  if (currentSessionId != null) qs.push(`session_id=${encodeURIComponent(currentSessionId)}`);
+  const rows = await apiFetch(`/api/bin_counts${qs.length ? '?' + qs.join('&') : ''}`);
   for (const r of rows) {
+    r.session_id = r.session_id != null ? Number(r.session_id) : currentSessionId;
+    r.warehouse ??= '';
     r.counter_count ??= null; r.verifier_count ??= null;
     r.counter_name ??= ''; r.verifier_name ??= '';
     r.commitment_type ??= 'none'; r.commitment_qty ??= null;
     r.commitment_ref ??= ''; r.commitment_notes ??= '';
+    r.adjustment_export_id = r.adjustment_export_id != null ? Number(r.adjustment_export_id) : null;
   }
   return rows;
 }
@@ -1147,8 +1398,8 @@ function insertItemRows(target, rows) {
   st.free();
 }
 function insertBinCountRows(target, bcRows) {
-  const bst = target.prepare(`INSERT INTO bin_counts (id, ${BC_FIELDS.join(', ')}, created_at, updated_at) VALUES (${Array(BC_FIELDS.length + 3).fill('?').join(',')})`);
-  for (const r of bcRows) bst.run([r.id, ...BC_FIELDS.map((f) => r[f]), localTime(r.created_at), localTime(r.updated_at)]);
+  const bst = target.prepare(`INSERT INTO bin_counts (id, ${BC_FIELDS.join(', ')}, adjustment_export_id, created_at, updated_at) VALUES (${Array(BC_FIELDS.length + 4).fill('?').join(',')})`);
+  for (const r of bcRows) bst.run([r.id, ...BC_FIELDS.map((f) => r[f]), r.adjustment_export_id ?? null, localTime(r.created_at), localTime(r.updated_at)]);
   bst.free();
 }
 // First load of the session only (db is still null) — everything else reloads just the one table
@@ -1194,6 +1445,10 @@ function reloadBinCounts(bcRows) {
 }
 async function pull() {
   const v = await fetchVersion();
+  const prevSessionId = currentSessionId;
+  const needSessions = !db || v.sessionsVersion !== sync.sessionsVersion || currentSessionId == null;
+  if (needSessions) await fetchSessions();
+  const sessionChanged = prevSessionId !== currentSessionId;
   if (!db) {
     // Very first load this session — need both tables regardless of what each version number says.
     const rows = await fetchItems();
@@ -1202,7 +1457,7 @@ async function pull() {
     loadAll(rows, bcRows);
   } else {
     const needItems = v.itemsVersion !== sync.itemsVersion;
-    const needBinCounts = v.binCountsVersion !== sync.binCountsVersion;
+    const needBinCounts = v.binCountsVersion !== sync.binCountsVersion || sessionChanged;
     const [rows, bcRows] = await Promise.all([
       needItems ? fetchItems() : null,
       needBinCounts ? fetchBinCounts() : null,
@@ -1210,9 +1465,14 @@ async function pull() {
     if (sync.dirty) return;
     if (rows) reloadItems(rows);
     if (bcRows) reloadBinCounts(bcRows);
+    if (sessionChanged && PHONE_APP) {
+      const s = currentSessionObj();
+      if (s) toast(`Switched to ${modeLabel(s.mode)}: ${s.name}`);
+    }
   }
   sync.itemsVersion = v.itemsVersion;
   sync.binCountsVersion = v.binCountsVersion;
+  sync.sessionsVersion = v.sessionsVersion;
 }
 async function pushChanges() {
   // Skip scanning/diffing a whole table when nothing in it changed since the last synced snapshot —
@@ -1285,13 +1545,17 @@ async function runSyncOnce() {
     } else {
       const v = await fetchVersion();
       setOnline(true);
-      if (v.itemsVersion !== sync.itemsVersion || v.binCountsVersion !== sync.binCountsVersion) {
+      if (v.itemsVersion !== sync.itemsVersion || v.binCountsVersion !== sync.binCountsVersion || v.sessionsVersion !== sync.sessionsVersion) {
         await pull(); if (!sync.dirty) render();
       }
     }
   } catch (ex) {
-    if (pushing) toast(`Could not save online: ${ex.message}. Reloading the latest data.`, 'error');
-    else setOnline(false);
+    if (pushing) {
+      toast(`Could not save online: ${ex.message}. Reloading the latest data.`, 'error');
+      // If rejected (e.g. session was frozen/closed or entry already exported), pull latest state
+      // so the client immediately switches into the active session instead of retrying stale rows.
+      try { sync.dirty = false; sync.sessionsVersion = -1; sync.binCountsVersion = -1; await pull(); render(); } catch {}
+    } else setOnline(false);
   } finally {
     if (pushing) $('#savingOverlay').classList.add('hidden');
   }
@@ -1356,7 +1620,17 @@ function promptForAccessCode() {
         err.classList.add('hidden');
         try {
           lsSet(LS_ACCESS_CODE, code);
+          // Scope role exclusivity to the active count session for the selected warehouse so a
+          // person who was Counter in a past session (e.g. Opening Stock) can serve as Verifier
+          // in a brand-new monthly EOM/Cycle Count session.
+          const sessData = await apiFetch('/api/sessions').catch(() => null);
+          const loginSessionId = sessData
+            ? (sessData.activeByWarehouse?.[warehouse] ?? sessData.openingStockSessionId ?? null)
+            : null;
+          const prevSess = currentSessionId;
+          currentSessionId = loginSessionId;
           const bcRows = await fetchBinCounts();
+          currentSessionId = prevSess;
           const oppositeCol = role === 'verifier' ? 'counter_name' : 'verifier_name';
           const oppositeRole = role === 'verifier' ? 'Counter' : 'Verifier';
           const nameLower = name.toLowerCase();
@@ -1835,7 +2109,7 @@ function openItemForm(id = null) {
     form.notes.value = r.notes;
     form.active.checked = !!r.active;
   } else {
-    form.warehouse.value = (PHONE_APP && LOCKED_WAREHOUSE) ? LOCKED_WAREHOUSE : 'HC WH3 BAESA';
+    form.warehouse.value = effectiveWarehouseForItem('') || 'HC WH3 BAESA';
   }
   formBoxPhotoTouched = false;
   formItemPhotoTouched = false;
@@ -2154,18 +2428,21 @@ function binEntryHtml(entry) {
   const complete = entry.counter_count !== null && entry.verifier_count !== null;
   const hasBin = (entry.bin_location || '').trim() !== '';
   const submitted = !!entry.submitted;
+  const rowExported = entry.adjustment_export_id != null;
+  const sessionLocked = isCurrentSessionLocked();
+  const hardLocked = rowExported || sessionLocked;
   // Web app only: fields start locked (read-only) until "Edit" is tapped, so a stray click/scroll
   // can't change an already-counted value — there's no role gating on web the way the phone app has.
-  const webLocked = !PHONE_APP && !unlockedBinEntries.has(entry.id);
+  const webLocked = hardLocked || (!PHONE_APP && !unlockedBinEntries.has(entry.id));
   // Phone app only: each device is logged in as either Counter or Verifier, so it can only type
   // into its own field — and only the Verifier device can ever tap Submit (set once at login).
-  const counterEditable = (!PHONE_APP || ROLE === 'counter') && !webLocked;
-  const verifierEditable = (!PHONE_APP || ROLE === 'verifier') && !webLocked;
+  const counterEditable = !hardLocked && (!PHONE_APP || ROLE === 'counter') && !webLocked;
+  const verifierEditable = !hardLocked && (!PHONE_APP || ROLE === 'verifier') && !webLocked;
   // A mismatch must be resolved (recount, or the Verifier correcting their own entry) before it can
   // be submitted — submitting it as-is would silently bake a disagreement into Opening Stock instead
   // of forcing the Verifier to double-check the quantity right then.
   const binReady = !currentItemHasBins || hasBin;
-  const canSubmit = complete && binReady && !off && !submitted && (!PHONE_APP || ROLE === 'verifier');
+  const canSubmit = !hardLocked && complete && binReady && !off && !submitted && (!PHONE_APP || ROLE === 'verifier');
   // A bin typed in that isn't one of the active warehouse's known bins (its zone/room lists, or
   // the always-on catch-all zones) — flagged so it's easy to spot during Zoho reconciliation which
   // bins were ad hoc vs already set up there.
@@ -2191,11 +2468,12 @@ function binEntryHtml(entry) {
           ${isNewBin ? '<span class="mt-1 inline-block rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">New bin</span>' : ''}
         </div>` : `
         <div class="w-full min-w-0 text-xs font-medium text-slate-400">No bin location (warehouse-level count)</div>`}
-        ${!PHONE_APP ? `
+        ${rowExported ? '<span class="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">Posted to IA</span>' : ''}
+        ${!PHONE_APP && !hardLocked ? `
         <button type="button" data-be-toggle-edit="${entry.id}"
           class="shrink-0 rounded-md border px-2 py-1.5 text-xs font-semibold ${webLocked ? 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50' : 'border-teal-700 bg-teal-50 text-teal-800 hover:bg-teal-100'}">${webLocked ? 'Edit' : 'Done'}</button>` : ''}
-        <button type="button" data-be-delete="${entry.id}" ${webLocked ? 'disabled' : ''}
-          class="shrink-0 rounded-md border px-2 py-1.5 text-xs font-semibold ${webLocked ? 'cursor-not-allowed border-slate-200 text-slate-300' : 'border-slate-300 bg-white text-red-600 hover:bg-red-50 active:bg-red-100'}">✕</button>
+        <button type="button" data-be-delete="${entry.id}" ${webLocked || hardLocked ? 'disabled' : ''}
+          class="shrink-0 rounded-md border px-2 py-1.5 text-xs font-semibold ${webLocked || hardLocked ? 'cursor-not-allowed border-slate-200 text-slate-300' : 'border-slate-300 bg-white text-red-600 hover:bg-red-50 active:bg-red-100'}">✕</button>
       </div>
       <div class="grid grid-cols-2 gap-2">
         ${field('counter_count', 'Counter', off, counterEditable, 'counter_name')}
@@ -2344,6 +2622,11 @@ function refreshEntrySubmitState(entryId) {
 // this never runs there.
 function claimItemWarehouse(itemId) {
   if (!PHONE_APP || !LOCKED_WAREHOUSE) return;
+  // In Cycle/EOM sessions, each bin_counts row carries its own warehouse column so counting the
+  // same SKU across Baesa, Banawe and Speaker never overwrites items.warehouse. Only update
+  // items.warehouse during the initial Opening Stock session (existing behavior).
+  const s = currentSessionObj();
+  if (s && s.mode !== 'opening_stock') return;
   exec('UPDATE items SET warehouse = ? WHERE id = ? AND warehouse != ?', [LOCKED_WAREHOUSE, itemId, LOCKED_WAREHOUSE]);
   if (itemId === currentSearchItemId) $('#scWh').textContent = LOCKED_WAREHOUSE;
 }
@@ -2457,9 +2740,10 @@ function renderSearchCard(r, setFocus = true) {
   $('#scSku').textContent = r.sku;
   $('#scRef').textContent = r.item_ref || '—';
   const effWh = effectiveWarehouseForItem(r.warehouse);
-  $('#scWh').textContent = r.warehouse || '—';
+  $('#scWh').textContent = effWh || r.warehouse || '—';
   currentItemHasBins = warehouseHasBins(effWh);
   $('#scBinCountsHeading').textContent = currentItemHasBins ? 'Bin Counts' : 'Counts';
+  $('#scBtnAddBin').classList.toggle('hidden', isCurrentSessionLocked());
   $('#scCategory').textContent = r.category || ((effWh === 'HC WH3 BAESA' || !effWh) ? 'Not set — showing every bin' : '—');
   currentItemBins = binsForItem(effWh, r.category);
   currentItemKnownBins = knownBinsForWarehouse(effWh);
@@ -2487,9 +2771,13 @@ function renderSearchCard(r, setFocus = true) {
 
 async function addBinEntry() {
   if (!currentSearchItemId) return;
+  if (isCurrentSessionLocked()) { toast('This count session is frozen or closed.', 'error'); return; }
+  const curItem = query('SELECT warehouse FROM items WHERE id = ?', [currentSearchItemId])[0];
+  const entryWh = effectiveWarehouseForItem(curItem?.warehouse || '');
   // Left blank (not pre-filled from the item's home bin) — a new entry is meant for a different
   // bin, and the datalist dropdown is still right there to pick one.
-  exec('INSERT INTO bin_counts (item_id, bin_location, counter_count, verifier_count, submitted) VALUES (?, ?, NULL, NULL, 0)', [currentSearchItemId, '']);
+  exec('INSERT INTO bin_counts (item_id, session_id, warehouse, bin_location, counter_count, verifier_count, submitted) VALUES (?, ?, ?, ?, NULL, NULL, 0)',
+    [currentSearchItemId, currentSessionId, entryWh, '']);
   claimItemWarehouse(currentSearchItemId);
   // Wait for the sync round trip so the list re-renders with the server-confirmed id — a save
   // against a still-local id would silently match nothing once the background sync reassigns it.
@@ -2649,11 +2937,15 @@ async function requestItem(overrideQuery) {
       // got promoted) — inserted here too, same reasoning, since promoting an item doesn't itself
       // bump bin_counts_version, so this device's regular poll might not otherwise notice them.
       for (const b of result.bins || []) {
+        if (currentSessionId != null && b.session_id != null && Number(b.session_id) !== Number(currentSessionId)) continue;
         if (query('SELECT id FROM bin_counts WHERE id = ?', [b.id])[0]) continue;
+        b.session_id = b.session_id != null ? Number(b.session_id) : currentSessionId;
+        b.warehouse ??= '';
         b.counter_count ??= null; b.verifier_count ??= null;
         b.counter_name ??= ''; b.verifier_name ??= '';
         b.commitment_type ??= 'none'; b.commitment_qty ??= null;
         b.commitment_ref ??= ''; b.commitment_notes ??= '';
+        b.adjustment_export_id = b.adjustment_export_id != null ? Number(b.adjustment_export_id) : null;
         insertBinCountRows(db, [b]);
         sync.bcSnapshot.set(b.id, BC_FIELDS.map((f) => b[f]));
       }
@@ -3027,6 +3319,414 @@ $('#osPushBtn').addEventListener('click', () => {
     + ' This writes to the real Zoho org directly and cannot be undone automatically.';
   confirmBox('Push to Zoho?', text, 'Push to Zoho', pushOpeningStockToZoho);
 });
+
+// ---------- Count Sessions & Automated Inventory Adjustment (Inventory Subsystem) ----------
+async function switchWebSession(sessionId) {
+  currentSessionId = Number(sessionId);
+  renderSessionUI();
+  if (!ONLINE || !db) return;
+  try {
+    const bcRows = await fetchBinCounts();
+    reloadBinCounts(bcRows);
+    render();
+    if (currentSearchItemId) {
+      const r = query('SELECT * FROM v_item_check WHERE id = ?', [currentSearchItemId])[0];
+      if (r) renderSearchCard(r, false);
+    }
+  } catch (ex) {
+    toast(`Could not load session counts: ${ex.message}`, 'error');
+  }
+}
+$('#sessionSelect').addEventListener('change', (e) => switchWebSession(e.target.value));
+
+function suggestNewSessionName() {
+  const f = $('#newSessionForm');
+  const mode = f.mode.value;
+  const wh = f.warehouse_scope.value;
+  const d = f.count_date.value || today();
+  f.name.value = mode === 'eom_count'
+    ? `EOM Count · ${wh} · ${d.slice(0, 7)}`
+    : `Cycle Count · ${wh} · ${d}`;
+}
+$('#btnNewSession').addEventListener('click', () => {
+  const f = $('#newSessionForm');
+  f.reset();
+  f.count_date.value = today();
+  suggestNewSessionName();
+  $('#newSessionError').classList.add('hidden');
+  openModal('#newSessionModal');
+});
+$('#newSessionForm [name="mode"]').addEventListener('change', suggestNewSessionName);
+$('#newSessionForm [name="warehouse_scope"]').addEventListener('change', suggestNewSessionName);
+$('#newSessionForm [name="count_date"]').addEventListener('change', suggestNewSessionName);
+
+$('#newSessionForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const err = $('#newSessionError');
+  err.classList.add('hidden');
+  const btn = $('#newSessionSubmit');
+  btn.disabled = true;
+  try {
+    const res = await apiFetch('/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: f.name.value.trim(),
+        mode: f.mode.value,
+        warehouse_scope: f.warehouse_scope.value,
+        count_date: f.count_date.value || today(),
+        notes: f.notes.value.trim(),
+        created_by: USER_NAME || 'Web Admin',
+      }),
+    });
+    closeModal('#newSessionModal');
+    await fetchSessions();
+    await switchWebSession(res.session.id);
+    toast(`Created session: ${res.session.name}`);
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('#btnCaptureBaseline').addEventListener('click', async () => {
+  const s = currentSessionObj();
+  if (!s || s.mode === 'opening_stock') return;
+  const btn = $('#btnCaptureBaseline');
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = 'Snapshotting…';
+  try {
+    const res = await apiFetch(`/api/sessions/${s.id}/capture-baseline`, { method: 'POST', body: JSON.stringify({}) });
+    await fetchSessions();
+    toast(`Captured ${fmt(res.saved_rows)} Zoho baseline row${res.saved_rows === 1 ? '' : 's'} for drift check.`);
+  } catch (ex) {
+    toast(`Baseline snapshot failed: ${ex.message}`, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+});
+
+$('#btnSessionFreeze').addEventListener('click', async () => {
+  const s = currentSessionObj();
+  if (!s || s.mode === 'opening_stock') return;
+  const nextStatus = s.status === 'frozen' ? 'open' : 'frozen';
+  const label = nextStatus === 'frozen' ? 'Freeze session?' : 'Reopen session?';
+  const msg = nextStatus === 'frozen'
+    ? `Freezing "${s.name}" blocks phones and web users from adding or editing counts while you reconcile.`
+    : `Reopening "${s.name}" allows counting again for ${s.warehouse_scope}.`;
+  confirmBox(label, msg, nextStatus === 'frozen' ? 'Freeze' : 'Reopen', async () => {
+    try {
+      await apiFetch(`/api/sessions/${s.id}/status`, { method: 'POST', body: JSON.stringify({ status: nextStatus }) });
+      await fetchSessions();
+      render();
+      if (currentSearchItemId) {
+        const r = query('SELECT * FROM v_item_check WHERE id = ?', [currentSearchItemId])[0];
+        if (r) renderSearchCard(r, false);
+      }
+      toast(`Session ${nextStatus === 'frozen' ? 'frozen' : 'reopened'}.`);
+    } catch (ex) {
+      toast(`Could not update session: ${ex.message}`, 'error');
+    }
+  });
+});
+
+$('#btnSessionClose').addEventListener('click', () => {
+  const s = currentSessionObj();
+  if (!s || s.mode === 'opening_stock') return;
+  confirmBox(
+    'Close this count session?',
+    `Closing "${s.name}" locks it permanently and frees ${s.warehouse_scope} to open a new Cycle/EOM session (or return to Opening Stock).`,
+    'Close Session',
+    async () => {
+      try {
+        await apiFetch(`/api/sessions/${s.id}/status`, { method: 'POST', body: JSON.stringify({ status: 'closed' }) });
+        await fetchSessions();
+        render();
+        toast(`Closed session "${s.name}".`);
+      } catch (ex) {
+        toast(`Could not close session: ${ex.message}`, 'error');
+      }
+    },
+  );
+});
+
+let lastAdjPreview = null;
+let lastSubsystemMeta = null;
+
+function fillSelectOptions(sel, items, placeholder, getVal = (x) => x, getLbl = (x) => x) {
+  sel.innerHTML = (placeholder ? `<option value="">${esc(placeholder)}</option>` : '')
+    + items.map((x) => `<option value="${esc(getVal(x))}">${esc(getLbl(x))}</option>`).join('');
+}
+
+async function loadSubsystemMetaIntoModal() {
+  const meta = await apiFetch('/api/subsystem/meta');
+  lastSubsystemMeta = meta;
+  if (!meta.configured) {
+    $('#adjReason').innerHTML = '<option value="">Inventory Subsystem not configured</option>';
+    $('#adjSubReasonWrap').classList.add('hidden');
+    $('#adjAccountWrap').classList.add('hidden');
+    $('#adjBranchWrap').classList.add('hidden');
+    return meta;
+  }
+  const reasons = meta.reasons || [];
+  fillSelectOptions($('#adjReason'), reasons, reasons.length ? '' : 'No active IA reason codes', (r) => r.code, (r) => `${r.label} (${r.code})`);
+  const pref = reasons.find((r) => /count|cycle|eom/i.test(`${r.code} ${r.label}`));
+  if (pref) $('#adjReason').value = pref.code;
+
+  const subReasons = meta.ia_fields?.sub_reasons || [];
+  $('#adjSubReasonWrap').classList.toggle('hidden', !subReasons.length);
+  if (subReasons.length) fillSelectOptions($('#adjSubReason'), subReasons, '— Select sub-reason —');
+
+  const accounts = meta.ia_fields?.accounts || [];
+  $('#adjAccountWrap').classList.toggle('hidden', !accounts.length);
+  if (accounts.length) fillSelectOptions($('#adjAccount'), accounts, '— Select account —');
+
+  const branches = meta.ia_fields?.branches || [];
+  $('#adjBranchWrap').classList.toggle('hidden', !branches.length);
+  if (branches.length) fillSelectOptions($('#adjBranch'), branches, '— Select branch —');
+
+  return meta;
+}
+
+function renderAdjustmentPreview(data) {
+  const parts = [`${fmt(data.ready.length)} variance line${data.ready.length === 1 ? '' : 's'} ready (${fmt(data.planned_batch_count)} batch${data.planned_batch_count === 1 ? '' : 'es'})`];
+  if (data.zeroVariance.length) parts.push(`${fmt(data.zeroVariance.length)} matched (0 variance)`);
+  if (data.drifted.length) parts.push(`${fmt(data.drifted.length)} drifted during count`);
+  if (data.crossWarehouseWarnings.length) parts.push(`${fmt(data.crossWarehouseWarnings.length)} IA-1 cross-WH warning`);
+  if (data.mismatched.length) parts.push(`${fmt(data.mismatched.length)} mismatched`);
+  if (data.manual.length) parts.push(`${fmt(data.manual.length)} manual`);
+  if (data.skipped.length) parts.push(`${fmt(data.skipped.length)} skipped`);
+  if (data.uncountedWithStock.length) parts.push(`${fmt(data.uncountedWithStock.length)} uncounted w/ stock`);
+  $('#adjSummary').textContent = parts.join(' · ');
+
+  const sections = [];
+
+  if (data.ready.length) {
+    const rowsHtml = data.ready.map((r) => {
+      const deltaClass = r.delta > 0 ? 'text-emerald-700 font-semibold' : 'text-red-600 font-semibold';
+      const flags = [];
+      if (r.ia1_warning) flags.push('<span class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">IA-1 cross-WH</span>');
+      if (r.missing_cost) flags.push('<span class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">No unit cost</span>');
+      if (r.drifted) flags.push('<span class="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">Drifted</span>');
+      return `<tr class="border-b border-slate-100">
+        <td class="px-2 py-1.5">${esc(r.item_name)}<div class="font-mono text-[11px] text-slate-500">${esc(r.sku)}</div></td>
+        <td class="px-2 py-1.5 text-xs">${data.has_bins ? esc(r.bin_location || '—') : '<span class="text-slate-400">Warehouse-level</span>'}</td>
+        <td class="px-2 py-1.5 text-right num">${fmt(r.system_qty)}</td>
+        <td class="px-2 py-1.5 text-right num">${fmt(r.net_counted_qty)}${r.for_release_qty ? `<div class="text-[10px] text-slate-400">-${fmt(r.for_release_qty)} rel</div>` : ''}</td>
+        <td class="px-2 py-1.5 text-right num ${deltaClass}">${r.delta > 0 ? '+' : ''}${fmt(r.delta)}</td>
+        <td class="px-2 py-1.5">${flags.join(' ')}</td>
+      </tr>`;
+    }).join('');
+    sections.push(`<div>
+      <h3 class="mb-1 font-semibold text-slate-700">Ready to Adjust (${fmt(data.ready.length)})</h3>
+      <div class="overflow-x-auto rounded-lg border border-slate-200">
+        <table class="min-w-full text-xs">
+          <thead class="bg-slate-50 text-left uppercase tracking-wide text-slate-500">
+            <tr><th class="px-2 py-1.5">Item / SKU</th><th class="px-2 py-1.5">Bin</th><th class="px-2 py-1.5 text-right">Zoho SOH</th><th class="px-2 py-1.5 text-right">Net Counted</th><th class="px-2 py-1.5 text-right">Delta</th><th class="px-2 py-1.5">Flags</th></tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    </div>`);
+  }
+
+  if (data.crossWarehouseWarnings.length) {
+    sections.push(openingStockSection(
+      'Cross-Warehouse Opposite Variances (IA-1 Disguised Transfer Warning)',
+      data.crossWarehouseWarnings,
+      (w) => `<li class="text-amber-900"><b>${esc(w.sku)}</b> (${w.delta > 0 ? '+' : ''}${fmt(w.delta)} in ${esc(w.warehouse)}) — ${esc(w.message)}</li>`,
+    ));
+  }
+
+  if (data.binTransferCandidates.length) {
+    sections.push(openingStockSection(
+      'Same-Warehouse Bin Relocations (net warehouse delta = 0, included with bins)',
+      data.binTransferCandidates,
+      (t) => `<li><b>${esc(t.sku)}</b> — ${esc(t.item_name)}: ${t.moves.map((m) => `${esc(m.bin_location)} (${m.delta > 0 ? '+' : ''}${fmt(m.delta)})`).join(', ')}</li>`,
+    ));
+  }
+
+  if (data.drifted.length) {
+    sections.push(openingStockSection(
+      'Stock Moved During Count — Held Out (Drift Check)',
+      data.drifted,
+      (d) => `<li class="text-rose-800"><b>${esc(d.sku)}</b>${d.bin_location ? ` · ${esc(d.bin_location)}` : ''} — ${esc(d.reason)} (counted: ${fmt(d.net_counted_qty)})</li>`,
+    ));
+  }
+
+  if (data.zeroVariance.length) {
+    sections.push(openingStockSection(
+      'Verified Accurate (0 Variance — no adjustment needed)',
+      data.zeroVariance,
+      (z) => `<li class="text-emerald-800">${esc(z.item_name)} — <span class="font-mono">${esc(z.sku)}</span>${z.bin_location ? ` · ${esc(z.bin_location)}` : ''} — Zoho ${fmt(z.system_qty)} = Counted ${fmt(z.net_counted_qty)}</li>`,
+    ));
+  }
+
+  if (data.mismatched.length) {
+    sections.push(openingStockSection(
+      'Mismatched (Counter ≠ Verifier) — Excluded',
+      data.mismatched,
+      (m) => `<li>${esc(m.item_name)} — <span class="font-mono">${esc(m.sku)}</span> — ${m.bins.map((b) => `${esc(b.bin_location || 'WH')}: Counter ${b.counter_count ?? '—'} / Verifier ${b.verifier_count ?? '—'}`).join(', ')}</li>`,
+    ));
+  }
+
+  if (data.manual.length) {
+    sections.push(openingStockSection(
+      'Manual Items — Excluded (add to Zoho catalog first)',
+      data.manual,
+      (m) => `<li>${esc(m.item_name)} — <span class="font-mono">${esc(m.sku)}</span></li>`,
+    ));
+  }
+
+  if (data.skipped.length) {
+    sections.push(openingStockSection(
+      'Skipped',
+      data.skipped,
+      (s) => `<li>${esc(s.item_name)} — <span class="font-mono">${esc(s.sku)}</span> — ${esc(s.reason)}</li>`,
+    ));
+  }
+
+  if (data.uncountedWithStock.length) {
+    sections.push(openingStockSection(
+      'EOM Audit Checklist: Uncounted Items with System Stock (NOT auto-zeroed)',
+      data.uncountedWithStock,
+      (u) => `<li class="text-amber-800"><span class="font-mono">${esc(u.sku)}</span>${u.bin_location ? ` · ${esc(u.bin_location)}` : ''} — System SOH: ${fmt(u.system_qty)}</li>`,
+    ));
+  }
+
+  if (data.exports && data.exports.length) {
+    const pubBase = (data.subsystemPublicUrl || sessionsState.subsystemPublicUrl || '').replace(/\/+$/, '');
+    sections.push(openingStockSection(
+      'Exported Inventory Adjustment Batches',
+      data.exports,
+      (ex) => {
+        if (ex.status === 'created') {
+          const link = pubBase && ex.subsystem_request_id
+            ? `<a href="${esc(pubBase)}/#/ia/${esc(ex.subsystem_request_id)}" target="_blank" rel="noopener" class="font-semibold text-teal-700 underline">${esc(ex.subsystem_request_no || ex.subsystem_request_id)}</a>`
+            : `<b>${esc(ex.subsystem_request_no || ex.subsystem_request_id)}</b>`;
+          return `<li class="text-emerald-800">Batch #${ex.batch_index}: ${link} (${esc(ex.subsystem_status || 'CREATED')}, ${fmt(ex.line_count)} line${ex.line_count === 1 ? '' : 's'})</li>`;
+        }
+        return `<li class="text-red-700">Batch #${ex.batch_index} (${esc(ex.status)}): ${esc(ex.error_message || 'Failed')} <button type="button" data-retry-export="${ex.id}" class="ml-2 rounded bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-red-700">Retry</button></li>`;
+      },
+    ));
+  }
+
+  $('#adjBody').innerHTML = sections.join('') || '<p class="text-slate-500">No submitted counts in this session yet.</p>';
+  $('#adjCreateBtn').disabled = !data.ready.length || !lastSubsystemMeta?.configured;
+}
+
+async function refreshAdjustmentPreview() {
+  const s = currentSessionObj();
+  if (!s || s.mode === 'opening_stock') return;
+  $('#adjTitle').textContent = `Generate Inventory Adjustment · ${s.name} (${s.warehouse_scope})`;
+  $('#adjSummary').textContent = 'Checking live Zoho stock via Inventory Subsystem…';
+  $('#adjBody').innerHTML = '';
+  $('#adjCreateBtn').disabled = true;
+  lastAdjPreview = null;
+  try {
+    const includeDrifted = $('#adjIncludeDrifted').checked;
+    const data = await apiFetch(`/api/sessions/${s.id}/adjustment-preview`, {
+      method: 'POST',
+      body: JSON.stringify({ includeDrifted }),
+    });
+    lastAdjPreview = data;
+    renderAdjustmentPreview(data);
+  } catch (ex) {
+    $('#adjSummary').textContent = `Preview failed: ${ex.message}`;
+    $('#adjBody').innerHTML = `<p class="rounded-lg bg-red-50 p-3 text-xs text-red-700">${esc(ex.message)}</p>`;
+  }
+}
+
+async function openGenerateAdjustment() {
+  const s = currentSessionObj();
+  if (!s || s.mode === 'opening_stock') return;
+  $('#adjDate').value = s.count_date ? String(s.count_date).slice(0, 10) : today();
+  $('#adjNotes').value = s.notes || '';
+  $('#adjIncludeDrifted').checked = false;
+  $('#adjFreezeSession').checked = false;
+  openModal('#adjustmentModal');
+  try {
+    await loadSubsystemMetaIntoModal();
+  } catch (ex) {
+    toast(`Could not load Inventory Subsystem settings: ${ex.message}`, 'warn');
+  }
+  await refreshAdjustmentPreview();
+}
+
+$('#btnGenerateAdjustment').addEventListener('click', openGenerateAdjustment);
+$('#adjRefreshBtn').addEventListener('click', refreshAdjustmentPreview);
+$('#adjIncludeDrifted').addEventListener('change', refreshAdjustmentPreview);
+
+$('#adjBody').addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('[data-retry-export]');
+  if (!btn) return;
+  btn.disabled = true;
+  btn.textContent = 'Retrying…';
+  try {
+    const resp = await apiFetch(`/api/adjustment-exports/${Number(btn.dataset.retryExport)}/retry`, { method: 'POST', body: '{}' });
+    toast(`Created ${resp.request_no || 'IA'} (${resp.status}) in Inventory Subsystem.`);
+    await fetchSessions();
+    await refreshAdjustmentPreview();
+  } catch (ex) {
+    toast(`Retry failed: ${ex.message}`, 'error');
+    btn.disabled = false;
+    btn.textContent = 'Retry';
+  }
+});
+
+async function commitInventoryAdjustment() {
+  const s = currentSessionObj();
+  if (!s) return;
+  const reasonCode = $('#adjReason').value;
+  if (!reasonCode) { toast('Please select a Reason Code.', 'error'); return; }
+  const btn = $('#adjCreateBtn');
+  btn.disabled = true;
+  btn.textContent = 'Creating IA…';
+  try {
+    const resp = await apiFetch(`/api/sessions/${s.id}/create-adjustment`, {
+      method: 'POST',
+      body: JSON.stringify({
+        reason_code: reasonCode,
+        sub_reason: $('#adjSubReason').value || '',
+        account_label: $('#adjAccount').value || '',
+        branch: $('#adjBranch').value || '',
+        adjustment_date: $('#adjDate').value || today(),
+        notes: $('#adjNotes').value.trim(),
+        submit: $('#adjAutoSubmit').checked,
+        includeDrifted: $('#adjIncludeDrifted').checked,
+        freezeSession: $('#adjFreezeSession').checked,
+        created_by: USER_NAME || 'Web Admin',
+      }),
+    });
+    const createdNos = (resp.batches || []).filter((b) => b.ok).map((b) => `${b.request_no} (${b.status})`);
+    const failedCount = (resp.batches || []).filter((b) => !b.ok).length;
+    if (createdNos.length) toast(`Created in Inventory Subsystem: ${createdNos.join(', ')}`);
+    if (failedCount) toast(`${failedCount} batch${failedCount === 1 ? '' : 'es'} failed — see Exported Batches to retry.`, 'error');
+    await fetchSessions();
+    const bcRows = await fetchBinCounts();
+    reloadBinCounts(bcRows);
+    render();
+    await refreshAdjustmentPreview();
+  } catch (ex) {
+    toast(`Could not create Inventory Adjustment: ${ex.message}`, 'error');
+  } finally {
+    btn.textContent = 'Create Inventory Adjustment';
+  }
+}
+
+$('#adjCreateBtn').addEventListener('click', () => {
+  const n = lastAdjPreview?.ready?.length ?? 0;
+  const b = lastAdjPreview?.planned_batch_count ?? 1;
+  const reasonCode = $('#adjReason').value;
+  if (!reasonCode) { toast('Please select a Reason Code first.', 'error'); return; }
+  const text = `This will create ${b} Inventory Adjustment request${b === 1 ? '' : 's'} (${n} variance line${n === 1 ? '' : 's'}) inside Inventory Subsystem. `
+    + 'All Inventory Subsystem guardrails and Approver sign-off will run there before Zoho is updated.';
+  confirmBox('Create Inventory Adjustment?', text, 'Create in Subsystem', commitInventoryAdjustment);
+});
 function exportAs(kind) {
   $('#exportMenu').classList.add('hidden');
   const name = `ItemChecker_${today()}`;
@@ -3334,6 +4034,8 @@ async function init() {
     $('#btnImport').classList.add('hidden');
     $('#btnExport').parentElement.classList.add('hidden');
     $('#btnCreateOpeningStock').classList.add('hidden');
+    $('#btnGenerateAdjustment').classList.add('hidden');
+    $('#sessionBar').classList.add('hidden');
     // "All Items" renders every item in the catalog (tens of thousands of rows) with no pagination —
     // genuinely heavy on a phone's WebView, and the counting workflow never needs it: Item Search's
     // own SKU/name search already covers finding an item without scanning its barcode. "Counted" is a
@@ -3374,9 +4076,7 @@ async function init() {
     LOCKED_WAREHOUSE = warehouse;
     USER_NAME = name;
     if (PHONE_APP) {
-      const pill = $('#roleWarehousePill');
-      pill.textContent = `${ROLE === 'verifier' ? 'Verifier' : 'Counter'} · ${USER_NAME} · ${LOCKED_WAREHOUSE}`;
-      pill.classList.remove('hidden');
+      updatePhonePill();
     }
     try {
       await pull();

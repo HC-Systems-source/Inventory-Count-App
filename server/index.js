@@ -4,7 +4,9 @@ import cors from 'cors';
 import express from 'express';
 import { pool } from './db.js';
 import { createZohoClient } from './zoho-client.mjs';
+import { createSubsystemClient } from './subsystem-client.mjs';
 import { warehouseHasBins, zoneForBin } from './bin-zones.mjs';
+import { computeSessionVariance, packWholeItemBatches } from './variance-engine.mjs';
 
 const PORT = process.env.PORT || 3000;
 const ACCESS_CODE = process.env.ACCESS_CODE;
@@ -13,12 +15,19 @@ const ACCESS_CODE = process.env.ACCESS_CODE;
 // client already just asks for ?pool=with_stock and otherwise doesn't care whether it got a filtered
 // or full response. A safety valve in case something about the split goes wrong live in the field.
 const STOCK_POOL_ENABLED = process.env.STOCK_POOL_ENABLED !== '0';
+// Post-cutover safety lock: set OPENING_STOCK_LOCKED=1 in Railway once Opening Stock cutover is
+// complete so nobody can accidentally re-run Opening Stock after Cycle/EOM counts begin.
+const OPENING_STOCK_LOCKED = process.env.OPENING_STOCK_LOCKED === '1';
+const VALID_CYCLE_WAREHOUSES = new Set(['HC WH3 BAESA', 'HC WH1 BANAWE', 'HC WH2 SPEAKER']);
 const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes', 'created_by', 'box_photo', 'item_photo', 'stock_pool'];
 // physical_stock is excluded here — it's never written by a client, only computed server-side by
 // the bin_counts_sync_physical_stock trigger (see schema.sql), so a stale client copy can never
 // clobber it.
 const WRITE_FIELDS = FIELDS.filter((f) => f !== 'physical_stock');
-const BC_FIELDS = ['item_id', 'bin_location', 'counter_count', 'verifier_count', 'counter_name', 'verifier_name', 'commitment_type', 'commitment_qty', 'commitment_ref', 'commitment_notes', 'submitted'];
+const BC_FIELDS = ['item_id', 'session_id', 'warehouse', 'bin_location', 'counter_count', 'verifier_count', 'counter_name', 'verifier_name', 'commitment_type', 'commitment_qty', 'commitment_ref', 'commitment_notes', 'submitted'];
+// adjustment_export_id is server-only (stamped when a Cycle/EOM count row is exported to
+// Inventory-Subsystem) — readable by clients for lock badges, never writable via /api/sync.
+const BC_READ_FIELDS = [...BC_FIELDS, 'adjustment_export_id'];
 
 const app = express();
 app.use(cors()); // allow all origins; the access code is the real gate
@@ -38,12 +47,16 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-// Two independent counters (see schema.sql) so a device only has to reload whichever of the two
-// tables actually changed, instead of always refetching the whole item catalog too.
+// Three independent counters (see schema.sql) so a device only has to reload whichever table
+// actually changed, instead of always refetching the whole item catalog too.
 app.get('/api/version', async (req, res, next) => {
   try {
-    const { rows } = await pool.query('select items_version, bin_counts_version from sync_state where id = 1');
-    res.json({ items_version: rows[0]?.items_version ?? 0, bin_counts_version: rows[0]?.bin_counts_version ?? 0 });
+    const { rows } = await pool.query('select items_version, bin_counts_version, sessions_version from sync_state where id = 1');
+    res.json({
+      items_version: rows[0]?.items_version ?? 0,
+      bin_counts_version: rows[0]?.bin_counts_version ?? 0,
+      sessions_version: rows[0]?.sessions_version ?? 0,
+    });
   } catch (ex) { next(ex); }
 });
 
@@ -110,7 +123,7 @@ app.post('/api/request-item', async (req, res, next) => {
     // has them locally right away instead of waiting on its own bin_counts_version to happen to
     // change next (promoting an item doesn't itself touch bin_counts, so that poll might not notice).
     const { rows: binRows } = await pool.query(
-      `select id, ${BC_FIELDS.join(', ')}, created_at, updated_at from bin_counts where item_id = $1 order by id`,
+      `select id, ${BC_READ_FIELDS.join(', ')}, created_at, updated_at from bin_counts where item_id = $1 order by id`,
       [id],
     );
     res.json({ found: true, item: itemRows[0], bins: binRows });
@@ -123,12 +136,39 @@ app.post('/api/request-item', async (req, res, next) => {
 // load it, rather than just being a row it happens not to need yet.
 app.get('/api/bin_counts', async (req, res, next) => {
   try {
-    const where = (STOCK_POOL_ENABLED && req.query.pool === 'with_stock')
-      ? `where item_id in (select id from items where stock_pool = 'with_stock')` : '';
-    const { rows } = await pool.query(`select id, ${BC_FIELDS.join(', ')}, created_at, updated_at from bin_counts ${where} order by id`);
+    const clauses = [];
+    const params = [];
+    if (STOCK_POOL_ENABLED && req.query.pool === 'with_stock') {
+      clauses.push(`item_id in (select id from items where stock_pool = 'with_stock')`);
+    }
+    if (req.query.session_id) {
+      params.push(Number(req.query.session_id));
+      clauses.push(`session_id = $${params.length}`);
+    }
+    const where = clauses.length ? `where ${clauses.join(' and ')}` : '';
+    const { rows } = await pool.query(`select id, ${BC_READ_FIELDS.join(', ')}, created_at, updated_at from bin_counts ${where} order by id`, params);
     res.json(rows);
   } catch (ex) { next(ex); }
 });
+
+// Helper: returns the default opening_stock session id and the currently open Cycle/EOM session
+// per warehouse (Option 2: at most one open Cycle/EOM session per warehouse).
+async function loadActiveSessionMap(dbClient = pool) {
+  const { rows } = await dbClient.query(
+    `select id, mode, status, warehouse_scope from count_sessions where status = 'open' or mode = 'opening_stock' order by id`,
+  );
+  const opening = rows.find((r) => r.mode === 'opening_stock');
+  const activeByWarehouse = {};
+  for (const r of rows) {
+    if (r.status === 'open' && r.mode !== 'opening_stock' && r.warehouse_scope && r.warehouse_scope !== 'ALL') {
+      activeByWarehouse[r.warehouse_scope] = Number(r.id);
+    }
+  }
+  return {
+    openingStockSessionId: opening ? Number(opening.id) : null,
+    activeByWarehouse,
+  };
+}
 
 app.post('/api/sync', async (req, res, next) => {
   const {
@@ -160,6 +200,68 @@ app.post('/api/sync', async (req, res, next) => {
         `insert into items (${WRITE_FIELDS.join(', ')}) values (${WRITE_FIELDS.map((_, i) => `$${i + 1}`).join(', ')})`,
         WRITE_FIELDS.map((f) => r[f]),
       );
+    }
+
+    // Resolve default session_id & warehouse for any legacy client omitting them, AND enforce
+    // session/export locks so a stale offline phone can never mutate a frozen/closed session or
+    // an already-exported Cycle/EOM count entry.
+    const touchedBcIds = [
+      ...bcDeletes.map((x) => Number(x)),
+      ...bcUpdates.map((u) => Number(u.id)),
+    ].filter((n) => Number.isFinite(n));
+    const affectedSessionIds = new Set();
+
+    if (touchedBcIds.length) {
+      const { rows: existingBcs } = await client.query(
+        `select id, session_id, adjustment_export_id from bin_counts where id = any($1::bigint[])`,
+        [touchedBcIds],
+      );
+      for (const row of existingBcs) {
+        if (row.adjustment_export_id != null) {
+          await client.query('rollback');
+          return res.status(409).json({
+            error: 'One or more count entries have already been exported to an Inventory Adjustment and are locked.',
+            code: 'ENTRY_POSTED',
+          });
+        }
+        if (row.session_id != null) affectedSessionIds.add(Number(row.session_id));
+      }
+    }
+
+    let activeMap = null;
+    if (bcInserts.length) {
+      activeMap = await loadActiveSessionMap(client);
+      const itemIdsNeedingWh = [...new Set(bcInserts.filter((r) => !r.warehouse).map((r) => Number(r.item_id)).filter(Number.isFinite))];
+      const itemWhMap = new Map();
+      if (itemIdsNeedingWh.length) {
+        const { rows: iRows } = await client.query(`select id, warehouse from items where id = any($1::bigint[])`, [itemIdsNeedingWh]);
+        for (const ir of iRows) itemWhMap.set(Number(ir.id), ir.warehouse || '');
+      }
+      for (const r of bcInserts) {
+        if (!r.warehouse) r.warehouse = itemWhMap.get(Number(r.item_id)) || '';
+        if (!r.session_id) {
+          r.session_id = activeMap.activeByWarehouse[r.warehouse] || activeMap.openingStockSessionId;
+        }
+        if (r.session_id != null) affectedSessionIds.add(Number(r.session_id));
+      }
+    }
+    for (const u of bcUpdates) {
+      if (u.session_id != null) affectedSessionIds.add(Number(u.session_id));
+    }
+
+    if (affectedSessionIds.size) {
+      const { rows: sessRows } = await client.query(
+        `select id, name, status from count_sessions where id = any($1::bigint[])`,
+        [[...affectedSessionIds]],
+      );
+      const locked = sessRows.find((s) => s.status !== 'open');
+      if (locked) {
+        await client.query('rollback');
+        return res.status(409).json({
+          error: `Count session "${locked.name}" is ${locked.status} — reload to switch to an active session.`,
+          code: 'SESSION_LOCKED',
+        });
+      }
     }
 
     if (bcDeletes.length) await client.query('delete from bin_counts where id = any($1::bigint[])', [bcDeletes]);
@@ -197,14 +299,22 @@ app.post('/api/sync', async (req, res, next) => {
 // skips the actual openingstock write, so the web app can show an accurate preview before the
 // user commits to a real, live write to Zoho.
 app.post('/api/create-opening-stock', async (req, res, next) => {
+  if (OPENING_STOCK_LOCKED) {
+    return res.status(403).json({
+      error: 'Opening Stock push is locked after cutover (OPENING_STOCK_LOCKED=1). Use Cycle Count / End-of-Month Count to generate Inventory Adjustments.',
+    });
+  }
   const commit = req.body?.commit === true;
   try {
+    // Strictly scoped to `mode = 'opening_stock'` sessions so Cycle/EOM counts can never leak into
+    // an Opening Stock push.
     const { rows } = await pool.query(`
       select i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
              i.zoho_check_status, i.zoho_check_name,
              json_agg(json_build_object('bin_location', bc.bin_location, 'counter_count', bc.counter_count, 'verifier_count', bc.verifier_count)) as bins
       from items i
       join bin_counts bc on bc.item_id = i.id and bc.submitted = 1
+      join count_sessions cs on cs.id = bc.session_id and cs.mode = 'opening_stock'
       group by i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
                i.zoho_check_status, i.zoho_check_name
       order by i.item_name
@@ -325,6 +435,512 @@ app.post('/api/recheck-manual-item', async (req, res, next) => {
       [id],
     );
     res.json({ ok: true });
+  } catch (ex) { next(ex); }
+});
+
+// ---------- Count Sessions & Cycle/EOM -> Inventory-Subsystem Adjustments ----------
+
+app.get('/api/sessions', async (req, res, next) => {
+  try {
+    const subsystem = createSubsystemClient();
+    const { rows } = await pool.query(`
+      select cs.*,
+             coalesce(bc.entry_count, 0)::int as entry_count,
+             coalesce(bc.submitted_count, 0)::int as submitted_count,
+             coalesce(bc.posted_count, 0)::int as posted_count,
+             coalesce(sb.baseline_count, 0)::int as baseline_count,
+             coalesce(ae.export_count, 0)::int as export_count
+      from count_sessions cs
+      left join (
+        select session_id,
+               count(*) as entry_count,
+               sum(case when submitted = 1 then 1 else 0 end) as submitted_count,
+               sum(case when adjustment_export_id is not null then 1 else 0 end) as posted_count
+        from bin_counts
+        group by session_id
+      ) bc on bc.session_id = cs.id
+      left join (
+        select session_id, count(*) as baseline_count from session_baselines group by session_id
+      ) sb on sb.session_id = cs.id
+      left join (
+        select session_id, count(*) as export_count from adjustment_exports where status = 'created' group by session_id
+      ) ae on ae.session_id = cs.id
+      order by (case when cs.mode = 'opening_stock' then 0 else 1 end), cs.created_at desc, cs.id desc
+    `);
+    const activeByWarehouse = {};
+    let openingStockSessionId = null;
+    for (const s of rows) {
+      if (s.mode === 'opening_stock' && openingStockSessionId === null) openingStockSessionId = Number(s.id);
+      if (s.status === 'open' && s.mode !== 'opening_stock' && s.warehouse_scope !== 'ALL') {
+        activeByWarehouse[s.warehouse_scope] = Number(s.id);
+      }
+    }
+    res.json({
+      sessions: rows,
+      activeByWarehouse,
+      openingStockSessionId,
+      openingStockLocked: OPENING_STOCK_LOCKED,
+      subsystemConfigured: subsystem.isConfigured(),
+      subsystemPublicUrl: subsystem.publicUrl,
+    });
+  } catch (ex) { next(ex); }
+});
+
+app.post('/api/sessions', async (req, res, next) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    const mode = String(req.body?.mode || '').trim();
+    const warehouseScope = String(req.body?.warehouse_scope || '').trim();
+    const countDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.count_date || ''))
+      ? String(req.body.count_date)
+      : new Date().toISOString().slice(0, 10);
+    const notes = String(req.body?.notes || '').trim();
+    const createdBy = String(req.body?.created_by || '').trim();
+
+    if (!name) return res.status(400).json({ error: 'Session name is required.' });
+    if (!['cycle_count', 'eom_count'].includes(mode)) {
+      return res.status(400).json({ error: 'Mode must be cycle_count or eom_count.' });
+    }
+    if (!VALID_CYCLE_WAREHOUSES.has(warehouseScope)) {
+      return res.status(400).json({ error: `Warehouse must be one of: ${[...VALID_CYCLE_WAREHOUSES].join(', ')}.` });
+    }
+
+    const { rows } = await pool.query(
+      `insert into count_sessions (name, mode, status, warehouse_scope, count_date, notes, created_by)
+       values ($1, $2, 'open', $3, $4, $5, $6)
+       returning *`,
+      [name, mode, warehouseScope, countDate, notes, createdBy],
+    );
+    res.status(201).json({ session: rows[0] });
+  } catch (ex) {
+    if (/count_sessions_one_open_per_wh/.test(ex.message)) {
+      return res.status(409).json({
+        error: `${req.body?.warehouse_scope} already has an open Cycle/EOM count session. Freeze or close it before opening another.`,
+      });
+    }
+    next(ex);
+  }
+});
+
+app.post('/api/sessions/:id/status', async (req, res, next) => {
+  try {
+    const sessionId = Number(req.params.id);
+    const status = String(req.body?.status || '').trim();
+    if (!Number.isFinite(sessionId)) return res.status(400).json({ error: 'Invalid session id.' });
+    if (!['open', 'frozen', 'closed'].includes(status)) {
+      return res.status(400).json({ error: 'Status must be open, frozen, or closed.' });
+    }
+    const { rows: cur } = await pool.query('select * from count_sessions where id = $1', [sessionId]);
+    if (!cur.length) return res.status(404).json({ error: 'Session not found.' });
+    const { rows } = await pool.query(
+      `update count_sessions
+       set status = $2, closed_at = case when $2 = 'closed' then now() else null end
+       where id = $1
+       returning *`,
+      [sessionId, status],
+    );
+    res.json({ session: rows[0] });
+  } catch (ex) {
+    if (/count_sessions_one_open_per_wh/.test(ex.message)) {
+      return res.status(409).json({
+        error: 'That warehouse already has another open Cycle/EOM session. Close or freeze it first.',
+      });
+    }
+    next(ex);
+  }
+});
+
+app.get('/api/subsystem/meta', async (req, res, next) => {
+  try {
+    const subsystem = createSubsystemClient();
+    if (!subsystem.isConfigured()) {
+      return res.json({
+        configured: false,
+        publicUrl: subsystem.publicUrl,
+        warehouses: [],
+        reasons: [],
+        ia_fields: { accounts: [], branches: [], sub_reasons: [] },
+      });
+    }
+    const meta = await subsystem.getMeta();
+    res.json({ configured: true, publicUrl: subsystem.publicUrl, ...meta });
+  } catch (ex) {
+    res.status(502).json({ configured: true, error: ex.message });
+  }
+});
+
+// Captures a Zoho Stock on Hand baseline snapshot into session_baselines for Cycle/EOM drift detection.
+app.post('/api/sessions/:id/capture-baseline', async (req, res, next) => {
+  try {
+    const sessionId = Number(req.params.id);
+    const { rows: sRows } = await pool.query('select * from count_sessions where id = $1', [sessionId]);
+    if (!sRows.length) return res.status(404).json({ error: 'Session not found.' });
+    const session = sRows[0];
+    if (session.mode === 'opening_stock') {
+      return res.status(400).json({ error: 'Opening Stock sessions do not use Cycle/EOM stock baselines.' });
+    }
+
+    const subsystem = createSubsystemClient();
+    let skus = Array.isArray(req.body?.skus) ? req.body.skus.map((s) => String(s || '').trim()).filter(Boolean) : [];
+    if (!skus.length) {
+      // Default: snapshot every SKU currently counted in this session (or scoped to this warehouse's with_stock items if none counted yet)
+      const { rows: counted } = await pool.query(
+        `select distinct i.sku from bin_counts bc join items i on i.id = bc.item_id where bc.session_id = $1 and i.source <> 'manual'`,
+        [sessionId],
+      );
+      skus = counted.map((r) => r.sku);
+    }
+    if (!skus.length) {
+      return res.status(400).json({ error: 'No counted SKUs to snapshot yet (or pass skus[] explicitly).' });
+    }
+
+    const snap = await subsystem.stockSnapshot(session.warehouse_scope, skus);
+    const { rows: itemRows } = await pool.query(
+      `select id, lower(sku) as lsku from items where lower(sku) = any($1::text[])`,
+      [skus.map((s) => s.toLowerCase())],
+    );
+    const itemIdBySku = new Map(itemRows.map((r) => [r.lsku, Number(r.id)]));
+
+    let savedRows = 0;
+    const client = await pool.connect();
+    try {
+      await client.query('begin');
+      for (const it of snap.items || []) {
+        const itemId = itemIdBySku.get(String(it.requested_sku || it.sku).toLowerCase())
+          || itemIdBySku.get(String(it.sku || '').toLowerCase());
+        if (!itemId) continue;
+        if (snap.warehouse.bin_tracked && it.bins && it.bins.length) {
+          for (const b of it.bins) {
+            await client.query(
+              `insert into session_baselines (session_id, item_id, sku, warehouse, bin_location, zoho_item_id, zoho_storage_id, system_qty, committed_stock, unit_cost, snapshot_at)
+               values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+               on conflict (session_id, item_id, warehouse, bin_location)
+               do update set zoho_item_id=excluded.zoho_item_id, zoho_storage_id=excluded.zoho_storage_id, system_qty=excluded.system_qty, committed_stock=excluded.committed_stock, unit_cost=excluded.unit_cost, snapshot_at=excluded.snapshot_at`,
+              [sessionId, itemId, it.sku, session.warehouse_scope, b.bin_name, it.zoho_item_id, b.storage_id, Math.round(Number(b.qty) || 0), Math.round(Number(it.committed_stock) || 0), Number(it.unit_cost) || 0, snap.captured_at],
+            );
+            savedRows += 1;
+          }
+        } else {
+          await client.query(
+            `insert into session_baselines (session_id, item_id, sku, warehouse, bin_location, zoho_item_id, zoho_storage_id, system_qty, committed_stock, unit_cost, snapshot_at)
+             values ($1,$2,$3,$4,'',$5,'',$6,$7,$8,$9)
+             on conflict (session_id, item_id, warehouse, bin_location)
+             do update set zoho_item_id=excluded.zoho_item_id, system_qty=excluded.system_qty, committed_stock=excluded.committed_stock, unit_cost=excluded.unit_cost, snapshot_at=excluded.snapshot_at`,
+            [sessionId, itemId, it.sku, session.warehouse_scope, it.zoho_item_id, Math.round(Number(it.stock_on_hand) || 0), Math.round(Number(it.committed_stock) || 0), Number(it.unit_cost) || 0, snap.captured_at],
+          );
+          savedRows += 1;
+        }
+      }
+      await client.query('update count_sessions set baseline_captured_at = $2 where id = $1', [sessionId, snap.captured_at]);
+      await client.query('commit');
+    } catch (ex) {
+      await client.query('rollback');
+      throw ex;
+    } finally {
+      client.release();
+    }
+
+    res.json({
+      ok: true,
+      captured_at: snap.captured_at,
+      saved_rows: savedRows,
+      missing_skus: snap.missing_skus,
+      failed_skus: snap.failed_skus,
+    });
+  } catch (ex) { next(ex); }
+});
+
+async function buildSessionVarianceContext(sessionId, { includeDrifted = false } = {}) {
+  const { rows: sRows } = await pool.query('select * from count_sessions where id = $1', [sessionId]);
+  if (!sRows.length) {
+    const err = new Error('Count session not found.');
+    err.status = 404;
+    throw err;
+  }
+  const session = sRows[0];
+  if (session.mode === 'opening_stock') {
+    const err = new Error('Opening Stock sessions use Create Opening Stock, not Inventory Adjustment.');
+    err.status = 400;
+    throw err;
+  }
+
+  const { rows: itemsWithBins } = await pool.query(`
+    select i.id, i.item_name, i.sku, i.warehouse, i.category, i.source,
+           json_agg(json_build_object(
+             'id', bc.id,
+             'warehouse', bc.warehouse,
+             'bin_location', bc.bin_location,
+             'counter_count', bc.counter_count,
+             'verifier_count', bc.verifier_count,
+             'counter_name', bc.counter_name,
+             'verifier_name', bc.verifier_name,
+             'commitment_type', bc.commitment_type,
+             'commitment_qty', bc.commitment_qty,
+             'adjustment_export_id', bc.adjustment_export_id
+           ) order by bc.id) as bins
+    from items i
+    join bin_counts bc on bc.item_id = i.id and bc.session_id = $1 and bc.submitted = 1
+    group by i.id, i.item_name, i.sku, i.warehouse, i.category, i.source
+    order by i.item_name
+  `, [sessionId]);
+
+  const { rows: baselines } = await pool.query(
+    `select * from session_baselines where session_id = $1 order by id`,
+    [sessionId],
+  );
+  const { rows: exportsLog } = await pool.query(
+    `select id, warehouse, batch_index, idempotency_key, status, subsystem_request_id, subsystem_request_no, subsystem_status, line_count, error_message, created_by, created_at
+     from adjustment_exports where session_id = $1 order by id desc`,
+    [sessionId],
+  );
+
+  // Pull live Zoho stock via Inventory-Subsystem for every non-manual, matched, unposted SKU in this session
+  const candidateSkus = [];
+  for (const it of itemsWithBins) {
+    if (it.source === 'manual') continue;
+    const hasMismatch = it.bins.some((b) => b.counter_count == null || b.verifier_count == null || Number(b.counter_count) !== Number(b.verifier_count));
+    if (hasMismatch) continue;
+    if (it.bins.some((b) => !b.adjustment_export_id)) candidateSkus.push(it.sku);
+  }
+
+  const subsystem = createSubsystemClient();
+  const liveSnapshot = candidateSkus.length
+    ? await subsystem.stockSnapshot(session.warehouse_scope, candidateSkus)
+    : { captured_at: new Date().toISOString(), warehouse: { name: session.warehouse_scope, bin_tracked: warehouseHasBins(session.warehouse_scope) }, items: [], missing_skus: [], failed_skus: [] };
+
+  // Detect potential IA-1 cross-warehouse opposite variances against other open Cycle/EOM sessions
+  // that have captured baselines.
+  const otherOpenVariances = [];
+  if (candidateSkus.length) {
+    const { rows: otherRows } = await pool.query(`
+      select i.sku, cs.warehouse_scope as warehouse, cs.name as session_name,
+             sum(bc.verifier_count - case when bc.commitment_type = 'for_release' then least(bc.verifier_count, coalesce(bc.commitment_qty, 0)) else 0 end)::int as counted_qty,
+             coalesce(sum(sb.system_qty), 0)::int as baseline_qty,
+             count(sb.id)::int as has_baseline
+      from bin_counts bc
+      join items i on i.id = bc.item_id
+      join count_sessions cs on cs.id = bc.session_id
+      left join session_baselines sb on sb.session_id = cs.id and sb.item_id = i.id and sb.bin_location = bc.bin_location
+      where cs.id <> $1
+        and cs.mode <> 'opening_stock'
+        and cs.status in ('open', 'frozen')
+        and cs.warehouse_scope <> $2
+        and bc.submitted = 1
+        and bc.counter_count = bc.verifier_count
+        and lower(i.sku) = any($3::text[])
+      group by i.sku, cs.warehouse_scope, cs.name
+    `, [sessionId, session.warehouse_scope, candidateSkus.map((s) => s.toLowerCase())]);
+    for (const r of otherRows) {
+      if (r.has_baseline > 0) {
+        const delta = Number(r.counted_qty) - Number(r.baseline_qty);
+        if (delta !== 0) otherOpenVariances.push({ sku: r.sku, warehouse: r.warehouse, session_name: r.session_name, delta });
+      }
+    }
+  }
+
+  const variance = computeSessionVariance({
+    session,
+    itemsWithBins,
+    baselines,
+    liveSnapshot,
+    otherOpenVariances,
+    includeDrifted,
+  });
+
+  return { session, variance, liveSnapshot, exportsLog, subsystem };
+}
+
+app.post('/api/sessions/:id/adjustment-preview', async (req, res, next) => {
+  try {
+    const sessionId = Number(req.params.id);
+    const includeDrifted = req.body?.includeDrifted === true;
+    const { session, variance, liveSnapshot, exportsLog, subsystem } = await buildSessionVarianceContext(sessionId, { includeDrifted });
+    const plannedBatches = packWholeItemBatches(variance.ready, 50);
+    res.json({
+      session,
+      captured_at: liveSnapshot.captured_at,
+      subsystemPublicUrl: subsystem.publicUrl,
+      planned_batch_count: plannedBatches.length,
+      ...variance,
+      exports: exportsLog,
+    });
+  } catch (ex) {
+    if (ex.status) return res.status(ex.status).json({ error: ex.message });
+    next(ex);
+  }
+});
+
+app.post('/api/sessions/:id/create-adjustment', async (req, res, next) => {
+  try {
+    const sessionId = Number(req.params.id);
+    const reasonCode = String(req.body?.reason_code || '').trim();
+    if (!reasonCode) return res.status(400).json({ error: 'reason_code is required.' });
+    const subReason = String(req.body?.sub_reason || '').trim();
+    const accountLabel = String(req.body?.account_label || '').trim();
+    const branch = String(req.body?.branch || '').trim();
+    const adjustmentDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.adjustment_date || ''))
+      ? String(req.body.adjustment_date)
+      : new Date().toISOString().slice(0, 10);
+    const notes = String(req.body?.notes || '').trim();
+    const createdBy = String(req.body?.created_by || '').trim();
+    const autoSubmit = req.body?.submit === true;
+    const includeDrifted = req.body?.includeDrifted === true;
+    const freezeSession = req.body?.freezeSession === true;
+
+    const { session, variance, subsystem } = await buildSessionVarianceContext(sessionId, { includeDrifted });
+    if (!variance.ready.length) {
+      return res.status(400).json({ error: 'No unposted variance lines ready to create an Inventory Adjustment.' });
+    }
+
+    const batches = packWholeItemBatches(variance.ready, 50);
+    const { rows: seqRows } = await pool.query(
+      `select coalesce(max(batch_index), 0)::int as last_idx from adjustment_exports where session_id = $1`,
+      [sessionId],
+    );
+    let nextBatchIndex = (seqRows[0]?.last_idx ?? 0) + 1;
+
+    const whSlug = session.warehouse_scope.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const modePrefix = session.mode === 'eom_count' ? 'EOM' : 'CYC';
+    const dateStamp = adjustmentDate.replace(/-/g, '');
+    const results = [];
+
+    for (let i = 0; i < batches.length; i++) {
+      const batchLines = batches[i];
+      const batchIndex = nextBatchIndex++;
+      const idempotencyKey = `inv-count-s${session.id}-${whSlug}-b${batchIndex}`;
+      const referenceNo = `${modePrefix}-${dateStamp}-S${session.id}-B${batchIndex}`;
+      const batchNotes = [
+        `${session.name} (${session.warehouse_scope}) — Batch ${i + 1}/${batches.length}`,
+        notes,
+      ].filter(Boolean).join(' · ');
+
+      const payload = {
+        idempotency_key: idempotencyKey,
+        session_id: session.id,
+        session_name: session.name,
+        warehouse_name: session.warehouse_scope,
+        reason_code: reasonCode,
+        sub_reason: subReason,
+        account_label: accountLabel,
+        branch,
+        adjustment_date: adjustmentDate,
+        reference_no: referenceNo,
+        notes: batchNotes,
+        created_by: createdBy,
+        submit: autoSubmit,
+        lines: batchLines.map((l) => ({
+          sku: l.sku,
+          zoho_item_id: l.zoho_item_id,
+          item_name: l.item_name,
+          bin_name: l.bin_location,
+          zoho_storage_id: l.zoho_storage_id,
+          qty: l.delta,
+          bin_qty: Math.abs(l.delta),
+        })),
+      };
+
+      const bcIds = [...new Set(batchLines.flatMap((l) => l.bin_count_ids || []))];
+      const { rows: expRows } = await pool.query(
+        `insert into adjustment_exports (session_id, warehouse, batch_index, idempotency_key, status, line_count, payload_json, created_by)
+         values ($1, $2, $3, $4, 'pending', $5, $6, $7)
+         returning id`,
+        [session.id, session.warehouse_scope, batchIndex, idempotencyKey, batchLines.length, JSON.stringify({ ...payload, _bin_count_ids: bcIds }), createdBy],
+      );
+      const exportId = Number(expRows[0].id);
+
+      try {
+        const resp = await subsystem.createIa(payload);
+        await pool.query(
+          `update adjustment_exports
+           set status = 'created', subsystem_request_id = $2, subsystem_request_no = $3, subsystem_status = $4, error_message = ''
+           where id = $1`,
+          [exportId, String(resp.request_id || ''), String(resp.request_no || ''), String(resp.status || '')],
+        );
+        // Stamp adjustment_export_id onto every bin_count row in this batch so they can never be double-posted
+        if (bcIds.length) {
+          await pool.query(
+            `update bin_counts set adjustment_export_id = $2 where id = any($1::bigint[])`,
+            [bcIds, exportId],
+          );
+        }
+        results.push({
+          ok: true,
+          export_id: exportId,
+          batch_index: batchIndex,
+          idempotency_key: idempotencyKey,
+          request_id: resp.request_id,
+          request_no: resp.request_no,
+          status: resp.status,
+          deferred_submit: resp.deferred_submit,
+          line_count: resp.line_count,
+          unresolved_lines: resp.unresolved_lines || [],
+        });
+      } catch (ex) {
+        await pool.query(
+          `update adjustment_exports set status = 'failed', error_message = $2 where id = $1`,
+          [exportId, ex.message || String(ex)],
+        );
+        results.push({
+          ok: false,
+          export_id: exportId,
+          batch_index: batchIndex,
+          idempotency_key: idempotencyKey,
+          error: ex.message || String(ex),
+          details: ex.details,
+        });
+      }
+    }
+
+    if (freezeSession && results.every((r) => r.ok)) {
+      await pool.query(`update count_sessions set status = 'frozen' where id = $1 and status = 'open'`, [session.id]);
+    }
+
+    res.json({
+      ok: results.every((r) => r.ok),
+      subsystemPublicUrl: subsystem.publicUrl,
+      batches: results,
+    });
+  } catch (ex) {
+    if (ex.status) return res.status(ex.status).json({ error: ex.message });
+    next(ex);
+  }
+});
+
+// Safe retry for a previously failed adjustment_exports batch (reuses its exact idempotency_key).
+app.post('/api/adjustment-exports/:exportId/retry', async (req, res, next) => {
+  try {
+    const exportId = Number(req.params.exportId);
+    const { rows } = await pool.query('select * from adjustment_exports where id = $1', [exportId]);
+    if (!rows.length) return res.status(404).json({ error: 'Export record not found.' });
+    const exp = rows[0];
+    if (exp.status === 'created') {
+      return res.json({
+        ok: true,
+        already_created: true,
+        request_id: exp.subsystem_request_id,
+        request_no: exp.subsystem_request_no,
+        status: exp.subsystem_status,
+      });
+    }
+    const subsystem = createSubsystemClient();
+    const rawPayload = typeof exp.payload_json === 'string' ? JSON.parse(exp.payload_json) : exp.payload_json;
+    const { _bin_count_ids: bcIds = [], ...payload } = rawPayload || {};
+    const resp = await subsystem.createIa(payload);
+    await pool.query(
+      `update adjustment_exports
+       set status = 'created', subsystem_request_id = $2, subsystem_request_no = $3, subsystem_status = $4, error_message = ''
+       where id = $1`,
+      [exportId, String(resp.request_id || ''), String(resp.request_no || ''), String(resp.status || '')],
+    );
+    if (Array.isArray(bcIds) && bcIds.length) {
+      await pool.query(`update bin_counts set adjustment_export_id = $2 where id = any($1::bigint[])`, [bcIds, exportId]);
+    }
+    res.json({
+      ok: true,
+      request_id: resp.request_id,
+      request_no: resp.request_no,
+      status: resp.status,
+    });
   } catch (ex) { next(ex); }
 });
 
