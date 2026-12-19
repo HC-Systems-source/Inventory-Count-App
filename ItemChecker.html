@@ -1086,6 +1086,10 @@ function modeLabel(mode) {
 }
 let syncInFlight = null; // the one sync run currently in progress, if any — see ensureSynced()
 const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes', 'created_by', 'box_photo', 'item_photo', 'stock_pool'];
+// physical_stock is derived from the active session's bin_counts (never pushed by clients; the
+// server computes Opening Stock physical_stock via Postgres trigger). Excluding it from client-side
+// diffing prevents unnecessary update payloads whenever session totals recalculate locally.
+const WRITE_FIELDS = FIELDS.filter((f) => f !== 'physical_stock');
 const BC_FIELDS = ['item_id', 'session_id', 'warehouse', 'bin_location', 'counter_count', 'verifier_count', 'counter_name', 'verifier_name', 'commitment_type', 'commitment_qty', 'commitment_ref', 'commitment_notes', 'submitted'];
 const state = { search: '', active: 'all', status: 'all', source: 'all', sortCol: 'item_name', sortDir: 'asc' };
 // Desktop "All Items" table: the item row currently expanded inline to show its bin breakdown
@@ -1402,6 +1406,20 @@ function insertBinCountRows(target, bcRows) {
   for (const r of bcRows) bst.run([r.id, ...BC_FIELDS.map((f) => r[f]), r.adjustment_export_id ?? null, localTime(r.created_at), localTime(r.updated_at)]);
   bst.free();
 }
+// Recomputes local SQLite items.physical_stock from ONLY the currently loaded session's bin_counts
+// (via raw db.exec so tablesDirty.items stays false). Prevents Opening Stock physical_stock from
+// bleeding into Cycle/EOM session totals or All Items stat tiles after loadAll/reloadItems/switchWebSession.
+function recomputeSessionPhysicalStock(target) {
+  target.exec(`
+    UPDATE items SET physical_stock = COALESCE((
+      SELECT SUM(verifier_count)
+      FROM bin_counts
+      WHERE bin_counts.item_id = items.id
+        AND submitted = 1
+        AND counter_count = verifier_count
+    ), 0);
+  `);
+}
 // First load of the session only (db is still null) — everything else reloads just the one table
 // that actually changed, see reloadItems/reloadBinCounts below.
 function loadAll(rows, bcRows) {
@@ -1410,10 +1428,11 @@ function loadAll(rows, bcRows) {
   nd.exec('BEGIN');
   insertItemRows(nd, rows);
   insertBinCountRows(nd, bcRows);
+  recomputeSessionPhysicalStock(nd);
   nd.exec('COMMIT');
   if (db) db.close();
   db = nd;
-  sync.snapshot = snapshotOf(rows, FIELDS);
+  sync.snapshot = snapshotOf(rows, WRITE_FIELDS);
   sync.bcSnapshot = snapshotOf(bcRows, BC_FIELDS);
   tablesDirty.items = false;
   tablesDirty.binCounts = false;
@@ -1429,9 +1448,10 @@ function reloadItems(rows) {
   db.exec('BEGIN');
   db.exec('DELETE FROM items');
   insertItemRows(db, rows);
+  recomputeSessionPhysicalStock(db);
   db.exec('COMMIT');
   db.exec('PRAGMA foreign_keys = ON;');
-  sync.snapshot = snapshotOf(rows, FIELDS);
+  sync.snapshot = snapshotOf(rows, WRITE_FIELDS);
   tablesDirty.items = false;
 }
 // Replaces just the bin_counts table's contents — the hot path while a count is actually underway.
@@ -1439,6 +1459,7 @@ function reloadBinCounts(bcRows) {
   db.exec('BEGIN');
   db.exec('DELETE FROM bin_counts');
   insertBinCountRows(db, bcRows);
+  recomputeSessionPhysicalStock(db);
   db.exec('COMMIT');
   sync.bcSnapshot = snapshotOf(bcRows, BC_FIELDS);
   tablesDirty.binCounts = false;
@@ -1489,14 +1510,14 @@ async function pushChanges() {
   // the changed fields means a save can never clobber a field it never touched.
   const inserts = [], updates = [], seen = new Set();
   if (tablesDirty.items) {
-    for (const r of query(`SELECT id, ${FIELDS.join(', ')} FROM items`)) {
-      const row = Object.fromEntries(FIELDS.map((f) => [f, r[f]]));
+    for (const r of query(`SELECT id, ${WRITE_FIELDS.join(', ')} FROM items`)) {
+      const row = Object.fromEntries(WRITE_FIELDS.map((f) => [f, r[f]]));
       const old = sync.snapshot.get(r.id);
       if (!old) inserts.push(row);
       else {
         seen.add(r.id);
         const changed = {};
-        FIELDS.forEach((f, i) => { if (old[i] !== r[f]) changed[f] = r[f]; });
+        WRITE_FIELDS.forEach((f, i) => { if (old[i] !== r[f]) changed[f] = r[f]; });
         if (Object.keys(changed).length) updates.push({ id: r.id, ...changed });
       }
     }
@@ -1552,9 +1573,9 @@ async function runSyncOnce() {
   } catch (ex) {
     if (pushing) {
       toast(`Could not save online: ${ex.message}. Reloading the latest data.`, 'error');
-      // If rejected (e.g. session was frozen/closed or entry already exported), pull latest state
-      // so the client immediately switches into the active session instead of retrying stale rows.
-      try { sync.dirty = false; sync.sessionsVersion = -1; sync.binCountsVersion = -1; await pull(); render(); } catch {}
+      // If rejected (e.g. session was frozen/closed, warehouse mismatch, or entry already exported),
+      // pull latest state across all tables so the client cleanly discards the rolled-back local writes.
+      try { sync.dirty = false; sync.itemsVersion = -1; sync.sessionsVersion = -1; sync.binCountsVersion = -1; await pull(); render(); } catch {}
     } else setOnline(false);
   } finally {
     if (pushing) $('#savingOverlay').classList.add('hidden');
@@ -1760,23 +1781,27 @@ function binBreakdownHtml(itemId, physicalStock) {
     'SELECT * FROM bin_counts WHERE item_id = ? AND NOT (counter_count IS NULL AND verifier_count IS NULL) ORDER BY id',
     [itemId]);
   const countCell = (count, name) => `${count === null ? '—' : fmt(count)}${name ? ` <span class="text-slate-400">· ${esc(name)}</span>` : ''}`;
+  const sess = currentSessionObj();
+  const isCycleOrEom = !!(sess && sess.mode !== 'opening_stock');
   const rows = entries.length
     ? entries.map((e) => `
         <tr class="border-t border-slate-100">
           <td class="px-4 py-1.5 text-slate-700">${esc(e.bin_location || '—')}</td>
           <td class="px-4 py-1.5 text-right num font-semibold text-slate-900">${e.verifier_count === null ? '—' : fmt(e.verifier_count)}</td>
-          <td class="px-4 py-1.5 text-slate-700">${esc(warehouse) || '—'}</td>
+          <td class="px-4 py-1.5 text-slate-700">${esc(e.warehouse || warehouse) || '—'}</td>
           <td class="px-4 py-1.5">${badge(binEntryStatus(e))}</td>
-          <td class="px-4 py-1.5">${e.submitted
-            ? '<span class="rounded-full px-2 py-0.5 text-xs font-semibold ring-1 bg-teal-100 text-teal-700 ring-teal-200">Submitted</span>'
-            : '<span class="rounded-full px-2 py-0.5 text-xs font-semibold ring-1 bg-slate-100 text-slate-600 ring-slate-200">Not submitted</span>'}</td>
+          <td class="px-4 py-1.5">${e.adjustment_export_id != null
+            ? '<span class="rounded-full px-2 py-0.5 text-xs font-semibold ring-1 bg-emerald-100 text-emerald-700 ring-emerald-200">Posted to IA</span>'
+            : (e.submitted
+              ? '<span class="rounded-full px-2 py-0.5 text-xs font-semibold ring-1 bg-teal-100 text-teal-700 ring-teal-200">Submitted</span>'
+              : '<span class="rounded-full px-2 py-0.5 text-xs font-semibold ring-1 bg-slate-100 text-slate-600 ring-slate-200">Not submitted</span>')}</td>
           <td class="px-4 py-1.5 text-slate-700">${e.commitment_type && e.commitment_type !== 'none'
             ? `${e.commitment_type === 'reserved' ? 'Reserved' : 'For Release'}${e.commitment_qty !== null ? ` · ${fmt(e.commitment_qty)}` : ''}${e.commitment_ref ? ` · ${esc(e.commitment_ref)}` : ''}`
             : '—'}</td>
           <td class="px-4 py-1.5 num text-slate-700">${countCell(e.counter_count, e.counter_name)}</td>
           <td class="px-4 py-1.5 num text-slate-700">${countCell(e.verifier_count, e.verifier_name)}</td>
         </tr>`).join('')
-    : `<tr><td colspan="8" class="px-4 py-2 text-sm text-slate-400">No bins counted yet.</td></tr>`;
+    : `<tr><td colspan="8" class="px-4 py-2 text-sm text-slate-400">${isCycleOrEom ? 'No counts yet.' : 'No bins counted yet.'}</td></tr>`;
   return `
     <table class="w-full border-t border-slate-100 bg-slate-50 text-sm">
       <thead>
@@ -1794,7 +1819,7 @@ function binBreakdownHtml(itemId, physicalStock) {
       <tbody>${rows}</tbody>
       <tfoot>
         <tr class="border-t border-slate-200 text-sm font-semibold text-slate-800">
-          <td class="px-4 py-2">Opening Stock</td>
+          <td class="px-4 py-2">${isCycleOrEom ? 'Counted Total' : 'Opening Stock'}</td>
           <td class="px-4 py-2 text-right num">${fmt(physicalStock)}</td>
           <td></td>
           <td></td>
@@ -2922,7 +2947,10 @@ async function requestItem(overrideQuery) {
   $('#requestItemMatches').classList.add('hidden');
   $('#requestItemMatches').innerHTML = '';
   try {
-    const result = await apiFetch('/api/request-item', { method: 'POST', body: JSON.stringify({ query: q }) });
+    const result = await apiFetch('/api/request-item', {
+      method: 'POST',
+      body: JSON.stringify({ query: q, session_id: currentSessionId }),
+    });
     if (result.found) {
       const item = result.item;
       item.source ??= 'import'; item.notes ??= ''; item.created_by ??= ''; item.stock_pool ??= 'with_stock';
@@ -2932,7 +2960,7 @@ async function requestItem(overrideQuery) {
       // It just came straight from the server, so there's nothing new here to push back — recording
       // it as already-synced keeps the next pushChanges() from re-sending it as if it were a local
       // insert.
-      sync.snapshot.set(item.id, FIELDS.map((f) => item[f]));
+      sync.snapshot.set(item.id, WRITE_FIELDS.map((f) => item[f]));
       // A 'no_stock' item can already have bin_counts (e.g. counted from the web app before this one
       // got promoted) — inserted here too, same reasoning, since promoting an item doesn't itself
       // bump bin_counts_version, so this device's regular poll might not otherwise notice them.
@@ -3167,7 +3195,7 @@ const ZOHO_OB_HEADERS = ['Item Name', 'SKU', 'Opening Stock', 'Opening Stock Val
   'Track Batches', 'Enable Bin Tracking', 'Location Name', 'Batch Reference#', 'Manufacturer Batch#',
   'Manufactured Date', 'Expiry Date', 'Quantity In', 'Bin Name', 'Bin Quantity', 'Serial Numbers'];
 function zohoOpeningBalanceRows() {
-  const rows = query(`SELECT i.item_name, i.sku, i.warehouse, i.physical_stock, bc.bin_location, bc.verifier_count, bc.commitment_type, bc.commitment_qty
+  const rows = query(`SELECT i.item_name, i.sku, COALESCE(NULLIF(bc.warehouse, ''), i.warehouse) AS warehouse, i.physical_stock, bc.bin_location, bc.verifier_count, bc.commitment_type, bc.commitment_qty
                 FROM bin_counts bc JOIN items i ON i.id = bc.item_id
                 WHERE bc.submitted = 1
                 ORDER BY i.item_name COLLATE NOCASE, i.sku, bc.bin_location`);
@@ -3203,6 +3231,11 @@ function exportZohoOpeningBalance() {
   toast(`Exported ${fmt(rows.length)} bin rows for Zoho`);
 }
 function openZohoPreview() {
+  const s = currentSessionObj();
+  if (ONLINE && s && s.mode !== 'opening_stock') {
+    toast('Switch to the Opening Stock session to export Zoho Opening Balance CSV — Cycle/EOM sessions use Generate Inventory Adjustment.', 'warn');
+    return;
+  }
   const rows = zohoOpeningBalanceRows();
   if (!rows.length) { toast('No submitted bin counts to export yet.', 'error'); return; }
   const itemCount = new Set(rows.map((r) => r.sku)).size;
@@ -3322,6 +3355,10 @@ $('#osPushBtn').addEventListener('click', () => {
 
 // ---------- Count Sessions & Automated Inventory Adjustment (Inventory Subsystem) ----------
 async function switchWebSession(sessionId) {
+  // Flush any pending local edits to the previous session BEFORE switching so nothing gets lost.
+  if (ONLINE && (sync.dirty || syncInFlight)) {
+    try { await ensureSynced(); } catch {}
+  }
   currentSessionId = Number(sessionId);
   renderSessionUI();
   if (!ONLINE || !db) return;
@@ -3472,22 +3509,39 @@ async function loadSubsystemMetaIntoModal() {
     $('#adjBranchWrap').classList.add('hidden');
     return meta;
   }
-  const reasons = meta.reasons || [];
+  // Exclude pair_mode reasons (e.g. REPAINT_GOODS) which require 2-SKU conversion pairs and are
+  // never valid for Cycle/EOM counts.
+  const reasons = (meta.reasons || []).filter((r) => !r.pair_mode);
   fillSelectOptions($('#adjReason'), reasons, reasons.length ? '' : 'No active IA reason codes', (r) => r.code, (r) => `${r.label} (${r.code})`);
-  const pref = reasons.find((r) => /count|cycle|eom/i.test(`${r.code} ${r.label}`));
+  const pref = reasons.find((r) => /count|cycle|eom/i.test(`${r.code} ${r.label}`))
+    || reasons.find((r) => /revaluation/i.test(`${r.code} ${r.label}`))
+    || reasons[0];
   if (pref) $('#adjReason').value = pref.code;
 
-  const subReasons = meta.ia_fields?.sub_reasons || [];
+  // Exclude SO-only sub-reason (e.g. "For SO", which IA-FORM blocks without a Sales Order #) and
+  // auto-select the best non-SO default so required Subsystem picklists are never left blank.
+  const soVal = String(meta.ia_fields?.sub_reason_so_value || '').trim().toLowerCase();
+  const subReasons = (meta.ia_fields?.sub_reasons || []).filter((sr) => !soVal || sr.trim().toLowerCase() !== soVal);
   $('#adjSubReasonWrap').classList.toggle('hidden', !subReasons.length);
-  if (subReasons.length) fillSelectOptions($('#adjSubReason'), subReasons, '— Select sub-reason —');
+  if (subReasons.length) {
+    fillSelectOptions($('#adjSubReason'), subReasons, subReasons.length > 1 ? '— Select sub-reason —' : '');
+    const prefSub = subReasons.find((x) => /adjustment|count|ir/i.test(x)) || (subReasons.length === 1 ? subReasons[0] : '');
+    if (prefSub) $('#adjSubReason').value = prefSub;
+  }
 
   const accounts = meta.ia_fields?.accounts || [];
   $('#adjAccountWrap').classList.toggle('hidden', !accounts.length);
-  if (accounts.length) fillSelectOptions($('#adjAccount'), accounts, '— Select account —');
+  if (accounts.length) {
+    fillSelectOptions($('#adjAccount'), accounts, accounts.length > 1 ? '— Select account —' : '');
+    if (accounts.length === 1) $('#adjAccount').value = accounts[0];
+  }
 
   const branches = meta.ia_fields?.branches || [];
   $('#adjBranchWrap').classList.toggle('hidden', !branches.length);
-  if (branches.length) fillSelectOptions($('#adjBranch'), branches, '— Select branch —');
+  if (branches.length) {
+    fillSelectOptions($('#adjBranch'), branches, branches.length > 1 ? '— Select branch —' : '');
+    if (branches.length === 1) $('#adjBranch').value = branches[0];
+  }
 
   return meta;
 }
@@ -3595,6 +3649,14 @@ function renderAdjustmentPreview(data) {
       'EOM Audit Checklist: Uncounted Items with System Stock (NOT auto-zeroed)',
       data.uncountedWithStock,
       (u) => `<li class="text-amber-800"><span class="font-mono">${esc(u.sku)}</span>${u.bin_location ? ` · ${esc(u.bin_location)}` : ''} — System SOH: ${fmt(u.system_qty)}</li>`,
+    ));
+  }
+
+  if (data.alreadyExported && data.alreadyExported.length) {
+    sections.push(openingStockSection(
+      'Already Exported in This Session (Locked — will not double-post)',
+      data.alreadyExported,
+      (a) => `<li class="text-slate-600">${esc(a.item_name)} — <span class="font-mono">${esc(a.sku)}</span> (${fmt(a.count)} locked count row${a.count === 1 ? '' : 's'})</li>`,
     ));
   }
 
@@ -3723,6 +3785,15 @@ $('#adjCreateBtn').addEventListener('click', () => {
   const b = lastAdjPreview?.planned_batch_count ?? 1;
   const reasonCode = $('#adjReason').value;
   if (!reasonCode) { toast('Please select a Reason Code first.', 'error'); return; }
+  if (!$('#adjSubReasonWrap').classList.contains('hidden') && !$('#adjSubReason').value) {
+    toast('Please select a Sub-reason (required by Inventory Subsystem).', 'error'); return;
+  }
+  if (!$('#adjAccountWrap').classList.contains('hidden') && !$('#adjAccount').value) {
+    toast('Please select an Account (required by Inventory Subsystem).', 'error'); return;
+  }
+  if (!$('#adjBranchWrap').classList.contains('hidden') && !$('#adjBranch').value) {
+    toast('Please select a Branch (required by Inventory Subsystem).', 'error'); return;
+  }
   const text = `This will create ${b} Inventory Adjustment request${b === 1 ? '' : 's'} (${n} variance line${n === 1 ? '' : 's'}) inside Inventory Subsystem. `
     + 'All Inventory Subsystem guardrails and Approver sign-off will run there before Zoho is updated.';
   confirmBox('Create Inventory Adjustment?', text, 'Create in Subsystem', commitInventoryAdjustment);

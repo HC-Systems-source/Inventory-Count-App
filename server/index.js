@@ -122,10 +122,18 @@ app.post('/api/request-item', async (req, res, next) => {
     // no pool restriction, before this one ever got promoted) — bundled here so the requesting phone
     // has them locally right away instead of waiting on its own bin_counts_version to happen to
     // change next (promoting an item doesn't itself touch bin_counts, so that poll might not notice).
-    const { rows: binRows } = await pool.query(
-      `select id, ${BC_READ_FIELDS.join(', ')}, created_at, updated_at from bin_counts where item_id = $1 order by id`,
-      [id],
-    );
+    const reqSessionId = req.body?.session_id != null && Number.isFinite(Number(req.body.session_id))
+      ? Number(req.body.session_id)
+      : null;
+    const { rows: binRows } = reqSessionId != null
+      ? await pool.query(
+          `select id, ${BC_READ_FIELDS.join(', ')}, created_at, updated_at from bin_counts where item_id = $1 and session_id = $2 order by id`,
+          [id, reqSessionId],
+        )
+      : await pool.query(
+          `select id, ${BC_READ_FIELDS.join(', ')}, created_at, updated_at from bin_counts where item_id = $1 order by id`,
+          [id],
+        );
     res.json({ found: true, item: itemRows[0], bins: binRows });
   } catch (ex) { next(ex); }
 });
@@ -211,12 +219,14 @@ app.post('/api/sync', async (req, res, next) => {
     ].filter((n) => Number.isFinite(n));
     const affectedSessionIds = new Set();
 
+    const existingBcMap = new Map();
     if (touchedBcIds.length) {
       const { rows: existingBcs } = await client.query(
-        `select id, session_id, adjustment_export_id from bin_counts where id = any($1::bigint[])`,
+        `select id, session_id, warehouse, adjustment_export_id from bin_counts where id = any($1::bigint[])`,
         [touchedBcIds],
       );
       for (const row of existingBcs) {
+        existingBcMap.set(Number(row.id), row);
         if (row.adjustment_export_id != null) {
           await client.query('rollback');
           return res.status(409).json({
@@ -249,11 +259,13 @@ app.post('/api/sync', async (req, res, next) => {
       if (u.session_id != null) affectedSessionIds.add(Number(u.session_id));
     }
 
+    const sessById = new Map();
     if (affectedSessionIds.size) {
       const { rows: sessRows } = await client.query(
-        `select id, name, status from count_sessions where id = any($1::bigint[])`,
+        `select id, name, status, mode, warehouse_scope from count_sessions where id = any($1::bigint[])`,
         [[...affectedSessionIds]],
       );
+      for (const s of sessRows) sessById.set(Number(s.id), s);
       const locked = sessRows.find((s) => s.status !== 'open');
       if (locked) {
         await client.query('rollback');
@@ -261,6 +273,39 @@ app.post('/api/sync', async (req, res, next) => {
           error: `Count session "${locked.name}" is ${locked.status} — reload to switch to an active session.`,
           code: 'SESSION_LOCKED',
         });
+      }
+    }
+
+    // Enforce warehouse scope on Cycle/EOM sessions so a Baesa count can never accidentally
+    // land inside a Banawe or Speaker session (or vice versa).
+    for (const r of bcInserts) {
+      const sess = sessById.get(Number(r.session_id));
+      if (sess && sess.mode !== 'opening_stock' && sess.warehouse_scope && sess.warehouse_scope !== 'ALL') {
+        const wh = String(r.warehouse || '').trim();
+        if (!wh) {
+          r.warehouse = sess.warehouse_scope;
+        } else if (wh.toLowerCase() !== sess.warehouse_scope.toLowerCase()) {
+          await client.query('rollback');
+          return res.status(409).json({
+            error: `Cannot save a "${wh}" count inside "${sess.name}" (scoped to ${sess.warehouse_scope}). Reload to switch to the active session for your warehouse.`,
+            code: 'WAREHOUSE_MISMATCH',
+          });
+        }
+      }
+    }
+    for (const u of bcUpdates) {
+      const existing = existingBcMap.get(Number(u.id));
+      const targetSessionId = u.session_id != null ? Number(u.session_id) : (existing ? Number(existing.session_id) : null);
+      const sess = targetSessionId != null ? sessById.get(targetSessionId) : null;
+      if (sess && sess.mode !== 'opening_stock' && sess.warehouse_scope && sess.warehouse_scope !== 'ALL') {
+        const nextWh = ('warehouse' in u ? String(u.warehouse || '') : String(existing?.warehouse || '')).trim();
+        if (nextWh && nextWh.toLowerCase() !== sess.warehouse_scope.toLowerCase()) {
+          await client.query('rollback');
+          return res.status(409).json({
+            error: `Cannot move or edit a count for "${nextWh}" inside "${sess.name}" (scoped to ${sess.warehouse_scope}).`,
+            code: 'WAREHOUSE_MISMATCH',
+          });
+        }
       }
     }
 
@@ -569,6 +614,95 @@ app.get('/api/subsystem/meta', async (req, res, next) => {
   }
 });
 
+// Persists Zoho SOH baseline rows into session_baselines for Live Drift Check.
+// - overwrite: true  (explicit Capture Baseline button) updates existing baselines with fresh Zoho SOH.
+// - overwrite: false (auto-baseline on first Preview) only inserts missing rows so earlier snapshots stay intact.
+// - extraCountedBinsBySku: Map<lowerSku, Set<binName>> ensures counted bins that currently hold 0 stock
+//   in Zoho also get an explicit 0-qty baseline row (so a later receipt 0 -> N is still caught as drift).
+async function upsertBaselinesFromSnapshot(sessionId, warehouseScope, snap, { overwrite = true, extraCountedBinsBySku = new Map() } = {}) {
+  const snapItems = snap.items || [];
+  if (!snapItems.length) return 0;
+  const skus = [...new Set(snapItems.flatMap((it) => [it.requested_sku, it.sku]).filter(Boolean).map((s) => String(s).toLowerCase()))];
+  if (!skus.length) return 0;
+
+  const { rows: itemRows } = await pool.query(
+    `select id, lower(sku) as lsku from items where lower(sku) = any($1::text[])`,
+    [skus],
+  );
+  const itemIdBySku = new Map(itemRows.map((r) => [r.lsku, Number(r.id)]));
+
+  const conflictClause = overwrite
+    ? `do update set zoho_item_id=excluded.zoho_item_id, zoho_storage_id=excluded.zoho_storage_id, system_qty=excluded.system_qty, committed_stock=excluded.committed_stock, unit_cost=excluded.unit_cost, snapshot_at=excluded.snapshot_at`
+    : `do nothing`;
+  const whBinByName = new Map((snap.warehouse_bins || []).map((wb) => [String(wb.bin_name || '').trim().toLowerCase(), wb]));
+
+  let savedRows = 0;
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    for (const it of snapItems) {
+      const reqLower = String(it.requested_sku || it.sku || '').toLowerCase();
+      const skuLower = String(it.sku || '').toLowerCase();
+      const itemId = itemIdBySku.get(reqLower) || itemIdBySku.get(skuLower);
+      if (!itemId) continue;
+
+      if (snap.warehouse?.bin_tracked) {
+        const seenBins = new Set();
+        for (const b of it.bins || []) {
+          const bName = String(b.bin_name || '').trim();
+          if (!bName) continue;
+          seenBins.add(bName.toLowerCase());
+          const r = await client.query(
+            `insert into session_baselines (session_id, item_id, sku, warehouse, bin_location, zoho_item_id, zoho_storage_id, system_qty, committed_stock, unit_cost, snapshot_at)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+             on conflict (session_id, item_id, warehouse, bin_location) ${conflictClause}`,
+            [sessionId, itemId, it.sku, warehouseScope, bName, it.zoho_item_id, b.storage_id || '', Math.round(Number(b.qty) || 0), Math.round(Number(it.committed_stock) || 0), Number(it.unit_cost) || 0, snap.captured_at],
+          );
+          savedRows += r.rowCount || 0;
+        }
+        // Record 0-stock baseline rows for counted bins that currently hold 0 balance in Zoho.
+        const countedBins = extraCountedBinsBySku.get(reqLower) || extraCountedBinsBySku.get(skuLower) || new Set();
+        for (const cb of countedBins) {
+          const bName = String(cb || '').trim();
+          if (!bName || seenBins.has(bName.toLowerCase())) continue;
+          seenBins.add(bName.toLowerCase());
+          const wb = whBinByName.get(bName.toLowerCase());
+          const r = await client.query(
+            `insert into session_baselines (session_id, item_id, sku, warehouse, bin_location, zoho_item_id, zoho_storage_id, system_qty, committed_stock, unit_cost, snapshot_at)
+             values ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,$10)
+             on conflict (session_id, item_id, warehouse, bin_location) ${conflictClause}`,
+            [sessionId, itemId, it.sku, warehouseScope, bName, it.zoho_item_id, wb?.storage_id || '', Math.round(Number(it.committed_stock) || 0), Number(it.unit_cost) || 0, snap.captured_at],
+          );
+          savedRows += r.rowCount || 0;
+        }
+      } else {
+        const r = await client.query(
+          `insert into session_baselines (session_id, item_id, sku, warehouse, bin_location, zoho_item_id, zoho_storage_id, system_qty, committed_stock, unit_cost, snapshot_at)
+           values ($1,$2,$3,$4,'',$5,'',$6,$7,$8,$9)
+           on conflict (session_id, item_id, warehouse, bin_location) ${conflictClause}`,
+          [sessionId, itemId, it.sku, warehouseScope, it.zoho_item_id, Math.round(Number(it.stock_on_hand) || 0), Math.round(Number(it.committed_stock) || 0), Number(it.unit_cost) || 0, snap.captured_at],
+        );
+        savedRows += r.rowCount || 0;
+      }
+    }
+    if (overwrite || savedRows > 0) {
+      await client.query(
+        overwrite
+          ? 'update count_sessions set baseline_captured_at = $2 where id = $1'
+          : 'update count_sessions set baseline_captured_at = coalesce(baseline_captured_at, $2) where id = $1',
+        [sessionId, snap.captured_at],
+      );
+    }
+    await client.query('commit');
+  } catch (ex) {
+    await client.query('rollback');
+    throw ex;
+  } finally {
+    client.release();
+  }
+  return savedRows;
+}
+
 // Captures a Zoho Stock on Hand baseline snapshot into session_baselines for Cycle/EOM drift detection.
 app.post('/api/sessions/:id/capture-baseline', async (req, res, next) => {
   try {
@@ -581,64 +715,30 @@ app.post('/api/sessions/:id/capture-baseline', async (req, res, next) => {
     }
 
     const subsystem = createSubsystemClient();
+    const { rows: countedRows } = await pool.query(
+      `select distinct i.sku, bc.bin_location from bin_counts bc join items i on i.id = bc.item_id where bc.session_id = $1 and i.source <> 'manual'`,
+      [sessionId],
+    );
+    const extraCountedBinsBySku = new Map();
+    for (const cr of countedRows) {
+      const k = String(cr.sku || '').toLowerCase();
+      if (!extraCountedBinsBySku.has(k)) extraCountedBinsBySku.set(k, new Set());
+      if (cr.bin_location) extraCountedBinsBySku.get(k).add(cr.bin_location);
+    }
+
     let skus = Array.isArray(req.body?.skus) ? req.body.skus.map((s) => String(s || '').trim()).filter(Boolean) : [];
     if (!skus.length) {
-      // Default: snapshot every SKU currently counted in this session (or scoped to this warehouse's with_stock items if none counted yet)
-      const { rows: counted } = await pool.query(
-        `select distinct i.sku from bin_counts bc join items i on i.id = bc.item_id where bc.session_id = $1 and i.source <> 'manual'`,
-        [sessionId],
-      );
-      skus = counted.map((r) => r.sku);
+      skus = [...new Set(countedRows.map((r) => r.sku))];
     }
     if (!skus.length) {
       return res.status(400).json({ error: 'No counted SKUs to snapshot yet (or pass skus[] explicitly).' });
     }
 
     const snap = await subsystem.stockSnapshot(session.warehouse_scope, skus);
-    const { rows: itemRows } = await pool.query(
-      `select id, lower(sku) as lsku from items where lower(sku) = any($1::text[])`,
-      [skus.map((s) => s.toLowerCase())],
-    );
-    const itemIdBySku = new Map(itemRows.map((r) => [r.lsku, Number(r.id)]));
-
-    let savedRows = 0;
-    const client = await pool.connect();
-    try {
-      await client.query('begin');
-      for (const it of snap.items || []) {
-        const itemId = itemIdBySku.get(String(it.requested_sku || it.sku).toLowerCase())
-          || itemIdBySku.get(String(it.sku || '').toLowerCase());
-        if (!itemId) continue;
-        if (snap.warehouse.bin_tracked && it.bins && it.bins.length) {
-          for (const b of it.bins) {
-            await client.query(
-              `insert into session_baselines (session_id, item_id, sku, warehouse, bin_location, zoho_item_id, zoho_storage_id, system_qty, committed_stock, unit_cost, snapshot_at)
-               values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-               on conflict (session_id, item_id, warehouse, bin_location)
-               do update set zoho_item_id=excluded.zoho_item_id, zoho_storage_id=excluded.zoho_storage_id, system_qty=excluded.system_qty, committed_stock=excluded.committed_stock, unit_cost=excluded.unit_cost, snapshot_at=excluded.snapshot_at`,
-              [sessionId, itemId, it.sku, session.warehouse_scope, b.bin_name, it.zoho_item_id, b.storage_id, Math.round(Number(b.qty) || 0), Math.round(Number(it.committed_stock) || 0), Number(it.unit_cost) || 0, snap.captured_at],
-            );
-            savedRows += 1;
-          }
-        } else {
-          await client.query(
-            `insert into session_baselines (session_id, item_id, sku, warehouse, bin_location, zoho_item_id, zoho_storage_id, system_qty, committed_stock, unit_cost, snapshot_at)
-             values ($1,$2,$3,$4,'',$5,'',$6,$7,$8,$9)
-             on conflict (session_id, item_id, warehouse, bin_location)
-             do update set zoho_item_id=excluded.zoho_item_id, system_qty=excluded.system_qty, committed_stock=excluded.committed_stock, unit_cost=excluded.unit_cost, snapshot_at=excluded.snapshot_at`,
-            [sessionId, itemId, it.sku, session.warehouse_scope, it.zoho_item_id, Math.round(Number(it.stock_on_hand) || 0), Math.round(Number(it.committed_stock) || 0), Number(it.unit_cost) || 0, snap.captured_at],
-          );
-          savedRows += 1;
-        }
-      }
-      await client.query('update count_sessions set baseline_captured_at = $2 where id = $1', [sessionId, snap.captured_at]);
-      await client.query('commit');
-    } catch (ex) {
-      await client.query('rollback');
-      throw ex;
-    } finally {
-      client.release();
-    }
+    const savedRows = await upsertBaselinesFromSnapshot(sessionId, session.warehouse_scope, snap, {
+      overwrite: true,
+      extraCountedBinsBySku,
+    });
 
     res.json({
       ok: true,
@@ -709,26 +809,37 @@ async function buildSessionVarianceContext(sessionId, { includeDrifted = false }
     : { captured_at: new Date().toISOString(), warehouse: { name: session.warehouse_scope, bin_tracked: warehouseHasBins(session.warehouse_scope) }, items: [], missing_skus: [], failed_skus: [] };
 
   // Detect potential IA-1 cross-warehouse opposite variances against other open Cycle/EOM sessions
-  // that have captured baselines.
+  // that have captured baselines. Aggregate bin_counts per (session, item, lower(bin)) first so
+  // multiple count rows in the same bin never double-count baseline_qty, and match bin names case-insensitively.
   const otherOpenVariances = [];
   if (candidateSkus.length) {
     const { rows: otherRows } = await pool.query(`
-      select i.sku, cs.warehouse_scope as warehouse, cs.name as session_name,
-             sum(bc.verifier_count - case when bc.commitment_type = 'for_release' then least(bc.verifier_count, coalesce(bc.commitment_qty, 0)) else 0 end)::int as counted_qty,
+      with other_bins as (
+        select cs.id as session_id, cs.warehouse_scope as warehouse, cs.name as session_name,
+               i.id as item_id, i.sku, lower(trim(bc.bin_location)) as lbin,
+               sum(bc.verifier_count - case when bc.commitment_type = 'for_release' then least(bc.verifier_count, coalesce(bc.commitment_qty, 0)) else 0 end)::int as counted_qty
+        from bin_counts bc
+        join items i on i.id = bc.item_id
+        join count_sessions cs on cs.id = bc.session_id
+        where cs.id <> $1
+          and cs.mode <> 'opening_stock'
+          and cs.status in ('open', 'frozen')
+          and cs.warehouse_scope <> $2
+          and bc.submitted = 1
+          and bc.counter_count = bc.verifier_count
+          and lower(i.sku) = any($3::text[])
+        group by cs.id, cs.warehouse_scope, cs.name, i.id, i.sku, lower(trim(bc.bin_location))
+      )
+      select ob.sku, ob.warehouse, ob.session_name,
+             sum(ob.counted_qty)::int as counted_qty,
              coalesce(sum(sb.system_qty), 0)::int as baseline_qty,
              count(sb.id)::int as has_baseline
-      from bin_counts bc
-      join items i on i.id = bc.item_id
-      join count_sessions cs on cs.id = bc.session_id
-      left join session_baselines sb on sb.session_id = cs.id and sb.item_id = i.id and sb.bin_location = bc.bin_location
-      where cs.id <> $1
-        and cs.mode <> 'opening_stock'
-        and cs.status in ('open', 'frozen')
-        and cs.warehouse_scope <> $2
-        and bc.submitted = 1
-        and bc.counter_count = bc.verifier_count
-        and lower(i.sku) = any($3::text[])
-      group by i.sku, cs.warehouse_scope, cs.name
+      from other_bins ob
+      left join session_baselines sb
+        on sb.session_id = ob.session_id
+       and sb.item_id = ob.item_id
+       and lower(trim(sb.bin_location)) = ob.lbin
+      group by ob.sku, ob.warehouse, ob.session_name
     `, [sessionId, session.warehouse_scope, candidateSkus.map((s) => s.toLowerCase())]);
     for (const r of otherRows) {
       if (r.has_baseline > 0) {
@@ -747,14 +858,32 @@ async function buildSessionVarianceContext(sessionId, { includeDrifted = false }
     includeDrifted,
   });
 
-  return { session, variance, liveSnapshot, exportsLog, subsystem };
+  const extraCountedBinsBySku = new Map();
+  for (const it of itemsWithBins) {
+    if (it.source === 'manual') continue;
+    const k = String(it.sku || '').toLowerCase();
+    if (!extraCountedBinsBySku.has(k)) extraCountedBinsBySku.set(k, new Set());
+    for (const b of it.bins || []) {
+      if (b.bin_location) extraCountedBinsBySku.get(k).add(b.bin_location);
+    }
+  }
+
+  return { session, variance, liveSnapshot, exportsLog, subsystem, extraCountedBinsBySku };
 }
 
 app.post('/api/sessions/:id/adjustment-preview', async (req, res, next) => {
   try {
     const sessionId = Number(req.params.id);
     const includeDrifted = req.body?.includeDrifted === true;
-    const { session, variance, liveSnapshot, exportsLog, subsystem } = await buildSessionVarianceContext(sessionId, { includeDrifted });
+    const { session, variance, liveSnapshot, exportsLog, subsystem, extraCountedBinsBySku } = await buildSessionVarianceContext(sessionId, { includeDrifted });
+    // Auto-record baselines (ON CONFLICT DO NOTHING) for any SKU/bin that wasn't manually
+    // snapshotted yet — protects against Zoho stock movement between Preview and Create IA.
+    if (liveSnapshot.items && liveSnapshot.items.length) {
+      await upsertBaselinesFromSnapshot(sessionId, session.warehouse_scope, liveSnapshot, {
+        overwrite: false,
+        extraCountedBinsBySku,
+      });
+    }
     const plannedBatches = packWholeItemBatches(variance.ready, 50);
     res.json({
       session,
@@ -901,6 +1030,11 @@ app.post('/api/sessions/:id/create-adjustment', async (req, res, next) => {
       batches: results,
     });
   } catch (ex) {
+    if (/adjustment_exports_idempotency_key_key|idempotency_key/i.test(ex.message || '')) {
+      return res.status(409).json({
+        error: 'Another Inventory Adjustment creation is already in progress for this session. Refresh Preview and try again.',
+      });
+    }
     if (ex.status) return res.status(ex.status).json({ error: ex.message });
     next(ex);
   }
@@ -952,6 +1086,10 @@ async function migrate() {
   await pool.query(sql);
 }
 
-migrate()
-  .then(() => app.listen(PORT, () => console.log(`Listening on ${PORT}`)))
-  .catch((ex) => { console.error('Migration failed:', ex); process.exit(1); });
+export { app, migrate };
+
+if (process.env.ITEM_CHECKER_NO_LISTEN !== '1') {
+  migrate()
+    .then(() => app.listen(PORT, () => console.log(`Listening on ${PORT}`)))
+    .catch((ex) => { console.error('Migration failed:', ex); process.exit(1); });
+}
