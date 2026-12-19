@@ -112,8 +112,11 @@ export function createZohoClient(env = process.env) {
   }
 
   async function findItemBySku(sku) {
-    const found = await call(`/inventory/v1/items?sku=${encodeURIComponent(sku)}`);
-    return found.items?.[0] || null;
+    const s = String(sku || '').trim();
+    if (!s) return null;
+    const found = await call(`/inventory/v1/items?sku=${encodeURIComponent(s)}`);
+    const list = found.items || [];
+    return list.find((i) => String(i.sku || '').trim().toLowerCase() === s.toLowerCase()) || null;
   }
 
   async function pushOpeningStock(zohoItemId, { locationId, initialStock, rate, storages }) {

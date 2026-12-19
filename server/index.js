@@ -18,6 +18,9 @@ const STOCK_POOL_ENABLED = process.env.STOCK_POOL_ENABLED !== '0';
 // Post-cutover safety lock: set OPENING_STOCK_LOCKED=1 in Railway once Opening Stock cutover is
 // complete so nobody can accidentally re-run Opening Stock after Cycle/EOM counts begin.
 const OPENING_STOCK_LOCKED = process.env.OPENING_STOCK_LOCKED === '1';
+// Matches Inventory-Subsystem's MAX_AUTO_SUBMIT_LINES = 25 so Cycle Count batches auto-submit
+// cleanly through the 13-rule guardrail engine without getting deferred to DRAFT.
+const MAX_IA_BATCH_LINES = 25;
 const VALID_CYCLE_WAREHOUSES = new Set(['HC WH3 BAESA', 'HC WH1 BANAWE', 'HC WH2 SPEAKER']);
 const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes', 'created_by', 'box_photo', 'item_photo', 'stock_pool'];
 // physical_stock is excluded here — it's never written by a client, only computed server-side by
@@ -159,22 +162,30 @@ app.get('/api/bin_counts', async (req, res, next) => {
   } catch (ex) { next(ex); }
 });
 
-// Helper: returns the default opening_stock session id and the currently open Cycle/EOM session
-// per warehouse (Option 2: at most one open Cycle/EOM session per warehouse).
+// Helper: returns the default opening_stock session id, the currently open Cycle/EOM session
+// per warehouse (Option 2: at most one open Cycle/EOM session per warehouse), and any frozen
+// Cycle/EOM session per warehouse (so phones pause instead of falling back to Opening Stock).
 async function loadActiveSessionMap(dbClient = pool) {
   const { rows } = await dbClient.query(
-    `select id, mode, status, warehouse_scope from count_sessions where status = 'open' or mode = 'opening_stock' order by id`,
+    `select id, mode, status, warehouse_scope from count_sessions where status in ('open', 'frozen') or mode = 'opening_stock' order by id desc`,
   );
   const opening = rows.find((r) => r.mode === 'opening_stock');
   const activeByWarehouse = {};
+  const frozenByWarehouse = {};
   for (const r of rows) {
-    if (r.status === 'open' && r.mode !== 'opening_stock' && r.warehouse_scope && r.warehouse_scope !== 'ALL') {
+    if (r.mode === 'opening_stock' || !r.warehouse_scope || r.warehouse_scope === 'ALL') continue;
+    if (r.status === 'open' && !activeByWarehouse[r.warehouse_scope]) {
       activeByWarehouse[r.warehouse_scope] = Number(r.id);
+    } else if (r.status === 'frozen' && !frozenByWarehouse[r.warehouse_scope]) {
+      frozenByWarehouse[r.warehouse_scope] = Number(r.id);
     }
   }
+  for (const wh of Object.keys(activeByWarehouse)) delete frozenByWarehouse[wh];
   return {
     openingStockSessionId: opening ? Number(opening.id) : null,
+    openingStockLocked: OPENING_STOCK_LOCKED || Boolean(opening && opening.status !== 'open'),
     activeByWarehouse,
+    frozenByWarehouse,
   };
 }
 
@@ -203,11 +214,17 @@ app.post('/api/sync', async (req, res, next) => {
         [u.id, ...fields.map((f) => u[f])],
       );
     }
+    const itemIdMap = [];
     for (const r of inserts) {
-      await client.query(
-        `insert into items (${WRITE_FIELDS.join(', ')}) values (${WRITE_FIELDS.map((_, i) => `$${i + 1}`).join(', ')})`,
+      const { rows: insRows } = await client.query(
+        `insert into items (${WRITE_FIELDS.join(', ')}) values (${WRITE_FIELDS.map((_, i) => `$${i + 1}`).join(', ')}) returning id`,
         WRITE_FIELDS.map((f) => r[f]),
       );
+      if (r._client_id != null && insRows[0]) itemIdMap.push([Number(r._client_id), Number(insRows[0].id)]);
+    }
+    const itemIdLookup = new Map(itemIdMap);
+    for (const r of bcInserts) {
+      if (itemIdLookup.has(Number(r.item_id))) r.item_id = itemIdLookup.get(Number(r.item_id));
     }
 
     // Resolve default session_id & warehouse for any legacy client omitting them, AND enforce
@@ -250,7 +267,9 @@ app.post('/api/sync', async (req, res, next) => {
       for (const r of bcInserts) {
         if (!r.warehouse) r.warehouse = itemWhMap.get(Number(r.item_id)) || '';
         if (!r.session_id) {
-          r.session_id = activeMap.activeByWarehouse[r.warehouse] || activeMap.openingStockSessionId;
+          r.session_id = activeMap.activeByWarehouse[r.warehouse]
+            || activeMap.frozenByWarehouse[r.warehouse]
+            || activeMap.openingStockSessionId;
         }
         if (r.session_id != null) affectedSessionIds.add(Number(r.session_id));
       }
@@ -272,6 +291,13 @@ app.post('/api/sync', async (req, res, next) => {
         return res.status(409).json({
           error: `Count session "${locked.name}" is ${locked.status} — reload to switch to an active session.`,
           code: 'SESSION_LOCKED',
+        });
+      }
+      if (OPENING_STOCK_LOCKED && sessRows.some((s) => s.mode === 'opening_stock')) {
+        await client.query('rollback');
+        return res.status(409).json({
+          error: 'Opening Stock cutover is locked — start an active Cycle Count session to record counts.',
+          code: 'OPENING_LOCKED',
         });
       }
     }
@@ -318,15 +344,17 @@ app.post('/api/sync', async (req, res, next) => {
         [u.id, ...fields.map((f) => u[f])],
       );
     }
+    const bcIdMap = [];
     for (const r of bcInserts) {
-      await client.query(
-        `insert into bin_counts (${BC_FIELDS.join(', ')}) values (${BC_FIELDS.map((_, i) => `$${i + 1}`).join(', ')})`,
+      const { rows: insRows } = await client.query(
+        `insert into bin_counts (${BC_FIELDS.join(', ')}) values (${BC_FIELDS.map((_, i) => `$${i + 1}`).join(', ')}) returning id`,
         BC_FIELDS.map((f) => r[f]),
       );
+      if (r._client_id != null && insRows[0]) bcIdMap.push([Number(r._client_id), Number(insRows[0].id)]);
     }
 
     await client.query('commit');
-    res.json({ ok: true });
+    res.json({ ok: true, itemIdMap, bcIdMap });
   } catch (ex) {
     await client.query('rollback');
     const msg = /items_sku_nocase/.test(ex.message) ? 'That SKU already exists.' : ex.message;
@@ -513,18 +541,29 @@ app.get('/api/sessions', async (req, res, next) => {
       order by (case when cs.mode = 'opening_stock' then 0 else 1 end), cs.created_at desc, cs.id desc
     `);
     const activeByWarehouse = {};
+    const frozenByWarehouse = {};
     let openingStockSessionId = null;
+    let openingStockRow = null;
     for (const s of rows) {
-      if (s.mode === 'opening_stock' && openingStockSessionId === null) openingStockSessionId = Number(s.id);
-      if (s.status === 'open' && s.mode !== 'opening_stock' && s.warehouse_scope !== 'ALL') {
-        activeByWarehouse[s.warehouse_scope] = Number(s.id);
+      if (s.mode === 'opening_stock' && openingStockSessionId === null) {
+        openingStockSessionId = Number(s.id);
+        openingStockRow = s;
+      }
+      if (s.mode !== 'opening_stock' && s.warehouse_scope !== 'ALL') {
+        if (s.status === 'open' && !activeByWarehouse[s.warehouse_scope]) {
+          activeByWarehouse[s.warehouse_scope] = Number(s.id);
+        } else if (s.status === 'frozen' && !frozenByWarehouse[s.warehouse_scope]) {
+          frozenByWarehouse[s.warehouse_scope] = Number(s.id);
+        }
       }
     }
+    for (const wh of Object.keys(activeByWarehouse)) delete frozenByWarehouse[wh];
     res.json({
       sessions: rows,
       activeByWarehouse,
+      frozenByWarehouse,
       openingStockSessionId,
-      openingStockLocked: OPENING_STOCK_LOCKED,
+      openingStockLocked: OPENING_STOCK_LOCKED || Boolean(openingStockRow && openingStockRow.status !== 'open'),
       subsystemConfigured: subsystem.isConfigured(),
       subsystemPublicUrl: subsystem.publicUrl,
     });
@@ -884,12 +923,13 @@ app.post('/api/sessions/:id/adjustment-preview', async (req, res, next) => {
         extraCountedBinsBySku,
       });
     }
-    const plannedBatches = packWholeItemBatches(variance.ready, 50);
+    const plannedBatches = packWholeItemBatches(variance.ready, MAX_IA_BATCH_LINES);
     res.json({
       session,
       captured_at: liveSnapshot.captured_at,
       subsystemPublicUrl: subsystem.publicUrl,
       planned_batch_count: plannedBatches.length,
+      max_batch_lines: MAX_IA_BATCH_LINES,
       ...variance,
       exports: exportsLog,
     });
@@ -921,7 +961,27 @@ app.post('/api/sessions/:id/create-adjustment', async (req, res, next) => {
       return res.status(400).json({ error: 'No unposted variance lines ready to create an Inventory Adjustment.' });
     }
 
-    const batches = packWholeItemBatches(variance.ready, 50);
+    // Prevent creating a brand-new batch (new idempotency_key) for count rows that already have a
+    // failed or pending export batch — forces Retry on the existing batch to prevent duplicate IAs.
+    const readyBcIds = new Set(variance.ready.flatMap((l) => l.bin_count_ids || []).map(Number));
+    const { rows: unresolvedExports } = await pool.query(
+      `select id, batch_index, status, payload_json from adjustment_exports where session_id = $1 and status in ('pending', 'failed')`,
+      [sessionId],
+    );
+    const overlapping = unresolvedExports.filter((ex) => {
+      const p = typeof ex.payload_json === 'string' ? JSON.parse(ex.payload_json) : ex.payload_json;
+      const ids = Array.isArray(p?._bin_count_ids) ? p._bin_count_ids.map(Number) : [];
+      return ids.some((id) => readyBcIds.has(id));
+    });
+    if (overlapping.length) {
+      const list = overlapping.map((ex) => `Batch #${ex.batch_index} (${ex.status})`).join(', ');
+      return res.status(409).json({
+        error: `Unresolved export ${list} already covers these count rows. Click Retry on that batch instead of creating a new batch.`,
+        code: 'RETRY_EXISTING_EXPORT',
+      });
+    }
+
+    const batches = packWholeItemBatches(variance.ready, MAX_IA_BATCH_LINES);
     const { rows: seqRows } = await pool.query(
       `select coalesce(max(batch_index), 0)::int as last_idx from adjustment_exports where session_id = $1`,
       [sessionId],
@@ -1002,9 +1062,11 @@ app.post('/api/sessions/:id/create-adjustment', async (req, res, next) => {
           request_id: resp.request_id,
           request_no: resp.request_no,
           status: resp.status,
-          deferred_submit: resp.deferred_submit,
+          auto_approved: !!resp.auto_approved,
+          deferred_submit: !!resp.deferred_submit,
           line_count: resp.line_count,
           unresolved_lines: resp.unresolved_lines || [],
+          check_summary: resp.check_summary || null,
         });
       } catch (ex) {
         await pool.query(
@@ -1061,6 +1123,19 @@ app.post('/api/adjustment-exports/:exportId/retry', async (req, res, next) => {
     const subsystem = createSubsystemClient();
     const rawPayload = typeof exp.payload_json === 'string' ? JSON.parse(exp.payload_json) : exp.payload_json;
     const { _bin_count_ids: bcIds = [], ...payload } = rawPayload || {};
+    if (Array.isArray(bcIds) && bcIds.length) {
+      const { rows: bcStatus } = await pool.query(
+        `select id, adjustment_export_id from bin_counts where id = any($1::bigint[])`,
+        [bcIds.map(Number).filter(Number.isFinite)],
+      );
+      const alreadyPosted = bcStatus.filter((r) => r.adjustment_export_id != null && Number(r.adjustment_export_id) !== exportId);
+      if (alreadyPosted.length) {
+        return res.status(409).json({
+          error: 'One or more count entries in this failed batch were already exported by another batch — retry blocked to prevent duplicate adjustments.',
+          code: 'ALREADY_EXPORTED',
+        });
+      }
+    }
     const resp = await subsystem.createIa(payload);
     await pool.query(
       `update adjustment_exports
@@ -1076,8 +1151,15 @@ app.post('/api/adjustment-exports/:exportId/retry', async (req, res, next) => {
       request_id: resp.request_id,
       request_no: resp.request_no,
       status: resp.status,
+      auto_approved: !!resp.auto_approved,
+      deferred_submit: !!resp.deferred_submit,
     });
-  } catch (ex) { next(ex); }
+  } catch (ex) {
+    if (ex.status || ex.details || /Inventory Subsystem|Zoho/i.test(ex.message || '')) {
+      return res.status(ex.status || 502).json({ error: ex.message || 'Retry failed.', details: ex.details });
+    }
+    next(ex);
+  }
 });
 
 app.use((req, res) => res.status(404).json({ error: 'Not found.' }));

@@ -71,7 +71,7 @@
 
     <!-- Pushed to the far right of its line via ml-auto — same line as the title on phone (Sign out
          pinned top-right), far right of the full header row on desktop. -->
-    <div class="order-2 ml-auto flex items-center gap-1.5 sm:order-4 sm:gap-2">
+    <div class="order-2 ml-auto flex flex-wrap items-center justify-end gap-1.5 sm:order-4 sm:gap-2">
       <a href="https://item-checker-web-production.up.railway.app/manual.html" target="_blank" rel="noopener" class="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs sm:text-sm font-medium hover:bg-white/20 active:bg-white/30">User Guide</a>
       <a id="btnDownloadApk" href="/InventoryCount.apk" download class="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs sm:text-sm font-medium hover:bg-white/20 active:bg-white/30">Download APK</a>
       <button id="btnImport" class="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs sm:text-sm font-medium hover:bg-white/20 active:bg-white/30">Import</button>
@@ -110,9 +110,12 @@
     </div>
   </div>
 
+  <!-- Phone locked/paused banner (shown when a Cycle Count is frozen or Opening Stock is locked with no active Cycle Count) -->
+  <div id="phoneLockedBanner" class="mb-3 hidden rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-sm font-medium text-amber-900"></div>
+
   <!-- Segmented tabs: moved down here (below the header, above the search bar) so the header stays
        just title + sync pill + toolbar. Full-width 2-tab bar on phones, inline on desktop. -->
-  <div class="mb-4 rounded-xl bg-white p-1.5 shadow-sm ring-1 ring-slate-200">
+  <div id="mainTabsBar" class="mb-4 rounded-xl bg-white p-1.5 shadow-sm ring-1 ring-slate-200">
     <nav class="flex rounded-lg bg-slate-100 p-1 text-sm">
       <button data-tab="search" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition bg-white text-teal-800 shadow-sm">Item Search</button>
       <button data-tab="items" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition text-slate-500">All Items</button>
@@ -325,7 +328,7 @@
     </div>
 
     <!-- Item list: a table on wide screens, a tappable list on phones. Click an item to see its card. -->
-    <div class="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-slate-200">
+    <div class="overflow-x-auto rounded-xl bg-white shadow-sm ring-1 ring-slate-200">
       <table id="itemTable" class="hidden min-w-full text-sm">
         <thead class="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
           <tr>
@@ -337,6 +340,9 @@
         <tbody id="itemRows" class="divide-y divide-slate-100"></tbody>
       </table>
       <ul id="itemList" class="hidden divide-y divide-slate-100"></ul>
+      <div id="itemLoadMoreWrap" class="hidden border-t border-slate-100 p-3 text-center">
+        <button id="btnItemLoadMore" type="button" class="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50">Show more items</button>
+      </div>
       <div id="emptyState" class="hidden px-4 py-12 text-center text-slate-500"></div>
     </div>
   </section>
@@ -349,7 +355,7 @@
       <input id="cSearch" type="search" placeholder="Search Item Name, SKU, ItemRef, Warehouse or Bin…" class="basis-full sm:basis-auto sm:min-w-[220px] sm:flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
       <span id="countedRowCount" class="ml-auto text-sm text-slate-500"></span>
     </div>
-    <div class="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-slate-200">
+    <div class="overflow-x-auto rounded-xl bg-white shadow-sm ring-1 ring-slate-200">
       <table id="countedTable" class="hidden min-w-full text-sm">
         <thead class="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
           <tr>
@@ -484,7 +490,7 @@
           <div class="mt-1 space-y-1.5">
             <img id="itemFormBoxPreview" class="hidden h-24 w-full rounded-lg border border-slate-200 object-cover">
             <p id="itemFormBoxExisting" class="hidden rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-700">Photo already set — choosing a new one replaces it.</p>
-            <input id="itemFormBoxInput" type="file" accept="image/*" capture="environment"
+            <input id="itemFormBoxInput" type="file" accept="image/*"
               class="block w-full text-xs file:mr-2 file:rounded-lg file:border-0 file:bg-teal-50 file:px-2 file:py-1.5 file:text-xs file:font-medium file:text-teal-800 hover:file:bg-teal-100">
             <button type="button" id="itemFormBoxRemove" class="hidden text-xs font-medium text-red-600 hover:underline">Remove photo</button>
           </div>
@@ -494,7 +500,7 @@
           <div class="mt-1 space-y-1.5">
             <img id="itemFormItemPreview" class="hidden h-24 w-full rounded-lg border border-slate-200 object-cover">
             <p id="itemFormItemExisting" class="hidden rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-700">Photo already set — choosing a new one replaces it.</p>
-            <input id="itemFormItemInput" type="file" accept="image/*" capture="environment"
+            <input id="itemFormItemInput" type="file" accept="image/*"
               class="block w-full text-xs file:mr-2 file:rounded-lg file:border-0 file:bg-teal-50 file:px-2 file:py-1.5 file:text-xs file:font-medium file:text-teal-800 hover:file:bg-teal-100">
             <button type="button" id="itemFormItemRemove" class="hidden text-xs font-medium text-red-600 hover:underline">Remove photo</button>
           </div>
@@ -754,6 +760,14 @@
   </form>
 </div>
 
+<!-- Inline Photo Preview Lightbox (works cleanly inside cross-origin iframes without popup blockers) -->
+<div id="photoPreviewModal" class="modal-bg fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/80 p-4">
+  <div class="relative max-h-[90vh] max-w-[92vw]">
+    <button type="button" data-close aria-label="Close photo preview" class="absolute -right-2 -top-2 flex h-8 w-8 items-center justify-center rounded-full bg-white text-lg font-bold text-slate-800 shadow hover:bg-slate-100">✕</button>
+    <img id="photoPreviewImg" src="" alt="Photo preview" class="max-h-[85vh] max-w-[90vw] rounded-xl bg-black object-contain shadow-2xl">
+  </div>
+</div>
+
 <!-- A save now takes a few seconds end to end (a real network round trip to Railway — slower still
      on weak mobile signal), and used to block every tap/keystroke on screen for that whole window,
      which read as the app "lagging" on every single save. The sync queue (ensureSynced/runSyncOnce)
@@ -922,7 +936,7 @@ LEFT JOIN (
 const KNOWN_WAREHOUSES = ['HC WH3 BAESA', 'HC WH1 BANAWE', 'HC WH2 SPEAKER'];
 const NO_BIN_WAREHOUSES = new Set(['HC WH2 SPEAKER']);
 function warehouseHasBins(warehouse) {
-  return !NO_BIN_WAREHOUSES.has(String(warehouse || '').trim());
+  return !NO_BIN_WAREHOUSES.has(String(warehouse || '').trim().toUpperCase());
 }
 const BIN_ZONES = {
   "Chandelier": ["CH-ALE01-PL-BN01", "CH-ALE01-PL-BN02", "CH-ALE01-PL-BN03", "CH-ALE01-PL-BN04", "CH-ALE01-PL-BN05", "CH-ALE02-PL-BN01", "CH-ALE02-PL-BN02", "CH-ALE02-PL-BN03", "CH-ALE02-PL-BN04", "CH-ALE02-PL-BN05", "CH-ALE02-PL-BN06", "CH-ALE03-PL-BN01", "CH-ALE03-PL-BN02", "CH-ALE03-PL-BN03", "CH-ALE03-PL-BN04", "CH-ALE03-PL-BN05", "CH-ALE03-PL-BN06", "CH-ALE03-PL-BN07", "CH-ALE04-PL-BN01", "CH-ALE04-PL-BN02", "CH-ALE04-PL-BN03", "CH-ALE04-PL-BN04", "CH-ALE04-PL-BN05", "CH-ALE04-PL-BN06", "CH-ALE05-PL-BN01", "CH-ALE05-PL-BN02", "CH-ALE05-PL-BN03", "CH-ALE05-PL-BN04", "CH-ALE05-PL-BN05", "CH-ALE05-PL-BN06", "CH-ALE06-PL-BN01", "CH-ALE06-PL-BN02", "CH-ALE06-PL-BN03", "CH-ALE06-PL-BN04", "CH-ALE06-PL-BN05", "CH-ALE06-PL-BN06", "CH-ALE06-PL-BN07", "CH-ALE07-PL-BN01", "CH-ALE07-PL-BN02", "CH-ALE07-PL-BN03", "CH-ALE07-PL-BN04", "CH-ALE07-PL-BN05", "CH-ALE07-PL-BN06", "CH-ALE08-PL-BN01", "CH-ALE08-PL-BN02", "CH-ALE08-PL-BN03", "CH-ALE08-PL-BN04", "CH-ALE08-PL-BN05", "CH-ALE08-PL-BN06", "CH-ALE08-PL-BN07", "CH-ALE09-PL-BN01", "CH-ALE09-PL-BN02", "CH-ALE09-PL-BN03", "CH-ALE09-PL-BN04", "CH-ALE09-PL-BN05", "CH-ALE09-PL-BN06", "CH-ALE09-PL-BN07", "CH-ALE09-PL-BN08"],
@@ -1047,6 +1061,7 @@ const sync = { snapshot: new Map(), bcSnapshot: new Map(), itemsVersion: null, b
 const sessionsState = {
   list: [],
   activeByWarehouse: {},
+  frozenByWarehouse: {},
   openingStockSessionId: null,
   openingStockLocked: false,
   subsystemConfigured: false,
@@ -1059,12 +1074,34 @@ function currentSessionObj() {
 }
 function isCurrentSessionLocked() {
   const s = currentSessionObj();
-  return !!(s && s.status !== 'open');
+  if (s && s.status !== 'open') return true;
+  if (PHONE_APP && ONLINE && sessionsState.openingStockLocked && (!s || s.mode === 'opening_stock')) return true;
+  return false;
+}
+function phoneLockMessage() {
+  if (!PHONE_APP || !ONLINE) return '';
+  const s = currentSessionObj();
+  if (s && s.status === 'frozen') {
+    return `Counting paused — "${s.name}" is FROZEN while Admin reconciles. Wait for Admin to Reopen or start a new Cycle Count.`;
+  }
+  if (s && s.status !== 'open') {
+    return `Session "${s.name}" is ${s.status.toUpperCase()} — counting is disabled.`;
+  }
+  if (sessionsState.openingStockLocked && (!s || s.mode === 'opening_stock')) {
+    return `No active Cycle Count for ${LOCKED_WAREHOUSE || 'this warehouse'} (Opening Stock cutover is locked). Wait for Admin to start a Cycle Count.`;
+  }
+  return '';
 }
 function resolvePhoneSessionId() {
   if (LOCKED_WAREHOUSE && sessionsState.activeByWarehouse[LOCKED_WAREHOUSE]) {
     return Number(sessionsState.activeByWarehouse[LOCKED_WAREHOUSE]);
   }
+  // Never silently fall back into Opening Stock when this warehouse has a FROZEN Cycle Count
+  // (or after Opening Stock cutover is locked) — hold the phone cleanly in read-only paused mode.
+  if (LOCKED_WAREHOUSE && sessionsState.frozenByWarehouse[LOCKED_WAREHOUSE]) {
+    return Number(sessionsState.frozenByWarehouse[LOCKED_WAREHOUSE]);
+  }
+  if (sessionsState.openingStockLocked) return null;
   return sessionsState.openingStockSessionId;
 }
 function modeLabel(mode) {
@@ -1151,9 +1188,28 @@ function toast(msg, kind = 'ok') {
   $('#toasts').appendChild(el);
   setTimeout(() => el.remove(), kind === 'error' ? 6000 : 3500);
 }
-function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
-function lsSet(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } }
-function lsDel(k) { try { localStorage.removeItem(k); } catch {} }
+// In-memory + sessionStorage fallback so cross-site iframes (e.g. Inventory Sub-system
+// Admin -> Inventory Count in Safari/Incognito/Strict browsers that block 3rd-party localStorage)
+// never hit an infinite 401 reload loop after entering the access code.
+const MEMORY_STORAGE = new Map();
+function lsGet(k) {
+  try { const v = localStorage.getItem(k); if (v !== null) return v; } catch {}
+  try { const v = sessionStorage.getItem(k); if (v !== null) return v; } catch {}
+  return MEMORY_STORAGE.has(k) ? MEMORY_STORAGE.get(k) : null;
+}
+function lsSet(k, v) {
+  const s = String(v);
+  MEMORY_STORAGE.set(k, s);
+  let ok = false;
+  try { localStorage.setItem(k, s); ok = true; } catch {}
+  try { sessionStorage.setItem(k, s); ok = true; } catch {}
+  return ok || MEMORY_STORAGE.has(k);
+}
+function lsDel(k) {
+  MEMORY_STORAGE.delete(k);
+  try { localStorage.removeItem(k); } catch {}
+  try { sessionStorage.removeItem(k); } catch {}
+}
 
 // ---------- Data layer ----------
 function query(sql, params = []) {
@@ -1216,6 +1272,7 @@ function ensureSchema(d) {
     d.exec(`ALTER TABLE bin_counts ADD COLUMN commitment_type TEXT NOT NULL DEFAULT 'none' CHECK (commitment_type IN ('none','reserved','for_release'))`);
   }
   if (!bcCols.includes('commitment_qty')) d.exec('ALTER TABLE bin_counts ADD COLUMN commitment_qty INTEGER CHECK (commitment_qty >= 0)');
+  d.exec('CREATE INDEX IF NOT EXISTS idx_bin_counts_item_id ON bin_counts(item_id); CREATE INDEX IF NOT EXISTS idx_bin_counts_item_sub ON bin_counts(item_id, submitted);');
   d.exec('DROP VIEW IF EXISTS v_item_check;' + VIEW);
 }
 
@@ -1243,15 +1300,27 @@ async function apiFetch(path, opts = {}) {
       headers: { Authorization: `Bearer ${lsGet(LS_ACCESS_CODE) || ''}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
     });
   } catch {
-    throw new Error('Could not reach the server.');
+    const netErr = new Error('Could not reach the server.');
+    netErr.status = 0;
+    netErr.isNetwork = true;
+    throw netErr;
   }
   if (res.status === 401) {
     lsDel(LS_ACCESS_CODE);
     toast('Access code no longer valid.', 'error');
     location.reload();
-    throw new Error('UNAUTHORIZED');
+    const authErr = new Error('UNAUTHORIZED');
+    authErr.status = 401;
+    throw authErr;
   }
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Server error (${res.status})`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    const err = new Error(body.error || `Server error (${res.status})`);
+    err.status = res.status;
+    err.code = body.code || '';
+    err.details = body.details;
+    throw err;
+  }
   return res.status === 204 ? null : res.json();
 }
 async function fetchVersion() {
@@ -1262,6 +1331,7 @@ async function fetchSessions() {
   const data = await apiFetch('/api/sessions');
   sessionsState.list = data.sessions || [];
   sessionsState.activeByWarehouse = data.activeByWarehouse || {};
+  sessionsState.frozenByWarehouse = data.frozenByWarehouse || {};
   sessionsState.openingStockSessionId = data.openingStockSessionId ?? null;
   sessionsState.openingStockLocked = !!data.openingStockLocked;
   sessionsState.subsystemConfigured = !!data.subsystemConfigured;
@@ -1283,10 +1353,19 @@ function updatePhonePill() {
   const sessPill = $('#phoneSessionPill');
   const s = currentSessionObj();
   if (s && s.mode !== 'opening_stock') {
-    sessPill.textContent = s.name || modeLabel(s.mode);
+    sessPill.textContent = s.status === 'frozen' ? `FROZEN · ${s.name || modeLabel(s.mode)}` : (s.name || modeLabel(s.mode));
+    sessPill.className = s.status === 'frozen'
+      ? 'rounded-full bg-red-200 px-2.5 py-0.5 text-xs font-semibold text-red-900'
+      : 'rounded-full bg-amber-300 px-2.5 py-0.5 text-xs font-semibold text-slate-900';
     sessPill.classList.remove('hidden');
   } else {
     sessPill.classList.add('hidden');
+  }
+  const lockMsg = phoneLockMessage();
+  const lockBanner = $('#phoneLockedBanner');
+  if (lockBanner) {
+    lockBanner.textContent = lockMsg;
+    lockBanner.classList.toggle('hidden', !lockMsg);
   }
 }
 function renderSessionUI() {
@@ -1401,29 +1480,91 @@ function insertBinCountRows(target, bcRows) {
   bst.free();
 }
 // Recomputes local SQLite items.physical_stock from ONLY the currently loaded session's bin_counts
-// (via raw db.exec so tablesDirty.items stays false). Prevents Opening Stock physical_stock from
-// bleeding into Cycle/EOM session totals or All Items stat tiles after loadAll/reloadItems/switchWebSession.
-function recomputeSessionPhysicalStock(target) {
+// in a single grouped pass, updating ONLY rows whose value actually changed (preserving updated_at
+// and avoiding 49,000 unnecessary writes on every 4-second poll).
+const STOCK_TRIGGERS_SQL = `
+CREATE TRIGGER IF NOT EXISTS trg_bin_counts_stock_ins AFTER INSERT ON bin_counts
+BEGIN
+  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = NEW.item_id AND submitted = 1 AND counter_count = verifier_count)
+  WHERE id = NEW.item_id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_bin_counts_stock_upd AFTER UPDATE ON bin_counts
+BEGIN
+  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = NEW.item_id AND submitted = 1 AND counter_count = verifier_count)
+  WHERE id = NEW.item_id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_bin_counts_stock_del AFTER DELETE ON bin_counts
+BEGIN
+  UPDATE items SET physical_stock = (SELECT COALESCE(SUM(verifier_count), 0) FROM bin_counts WHERE item_id = OLD.item_id AND submitted = 1 AND counter_count = verifier_count)
+  WHERE id = OLD.item_id;
+END;`;
+function dropStockTriggers(target) {
   target.exec(`
-    UPDATE items SET physical_stock = COALESCE((
-      SELECT SUM(verifier_count)
-      FROM bin_counts
-      WHERE bin_counts.item_id = items.id
-        AND submitted = 1
-        AND counter_count = verifier_count
-    ), 0);
-  `);
+    DROP TRIGGER IF EXISTS trg_bin_counts_stock_ins;
+    DROP TRIGGER IF EXISTS trg_bin_counts_stock_upd;
+    DROP TRIGGER IF EXISTS trg_bin_counts_stock_del;`);
+}
+function restoreStockTriggers(target) {
+  target.exec(STOCK_TRIGGERS_SQL);
+}
+function recomputeSessionPhysicalStock(target, onlyItemId = null) {
+  // Temporarily drop trg_items_updated so bulk session recalculation never stamps updated_at = now
+  // across untouched items.
+  target.exec('DROP TRIGGER IF EXISTS trg_items_updated;');
+  try {
+    if (onlyItemId != null) {
+      const st = target.prepare(`
+        UPDATE items SET physical_stock = COALESCE((
+          SELECT SUM(verifier_count) FROM bin_counts
+          WHERE item_id = ? AND submitted = 1 AND counter_count = verifier_count
+        ), 0)
+        WHERE id = ? AND physical_stock <> COALESCE((
+          SELECT SUM(verifier_count) FROM bin_counts
+          WHERE item_id = ? AND submitted = 1 AND counter_count = verifier_count
+        ), 0)`);
+      st.run([onlyItemId, onlyItemId, onlyItemId]);
+      st.free();
+    } else {
+      const totalsRes = target.exec(`
+        SELECT item_id, SUM(verifier_count)
+        FROM bin_counts
+        WHERE submitted = 1 AND counter_count = verifier_count
+        GROUP BY item_id`);
+      const sumByItem = new Map();
+      if (totalsRes[0]) {
+        for (const [id, tot] of totalsRes[0].values) sumByItem.set(Number(id), Number(tot) || 0);
+      }
+      // Reset any item that currently has physical_stock != 0 but has no matching submitted counts
+      const nonZeroRes = target.exec('SELECT id, physical_stock FROM items WHERE physical_stock <> 0');
+      const upd = target.prepare('UPDATE items SET physical_stock = ? WHERE id = ?');
+      if (nonZeroRes[0]) {
+        for (const [id, cur] of nonZeroRes[0].values) {
+          const want = sumByItem.get(Number(id)) || 0;
+          if (Number(cur) !== want) upd.run([want, id]);
+          sumByItem.delete(Number(id));
+        }
+      }
+      for (const [id, want] of sumByItem.entries()) {
+        if (want !== 0) upd.run([want, id]);
+      }
+      upd.free();
+    }
+  } finally {
+    target.exec(`CREATE TRIGGER IF NOT EXISTS trg_items_updated AFTER UPDATE ON items BEGIN UPDATE items SET updated_at = datetime('now','localtime') WHERE id = OLD.id; END;`);
+  }
 }
 // First load of the session only (db is still null) — everything else reloads just the one table
 // that actually changed, see reloadItems/reloadBinCounts below.
 function loadAll(rows, bcRows) {
   const nd = new SQL.Database();
   ensureSchema(nd);
+  dropStockTriggers(nd);
   nd.exec('BEGIN');
   insertItemRows(nd, rows);
   insertBinCountRows(nd, bcRows);
   recomputeSessionPhysicalStock(nd);
   nd.exec('COMMIT');
+  restoreStockTriggers(nd);
   if (db) db.close();
   db = nd;
   sync.snapshot = snapshotOf(rows, WRITE_FIELDS);
@@ -1450,11 +1591,13 @@ function reloadItems(rows) {
 }
 // Replaces just the bin_counts table's contents — the hot path while a count is actually underway.
 function reloadBinCounts(bcRows) {
+  dropStockTriggers(db);
   db.exec('BEGIN');
   db.exec('DELETE FROM bin_counts');
   insertBinCountRows(db, bcRows);
   recomputeSessionPhysicalStock(db);
   db.exec('COMMIT');
+  restoreStockTriggers(db);
   sync.bcSnapshot = snapshotOf(bcRows, BC_FIELDS);
   tablesDirty.binCounts = false;
 }
@@ -1507,7 +1650,7 @@ async function pushChanges() {
     for (const r of query(`SELECT id, ${WRITE_FIELDS.join(', ')} FROM items`)) {
       const row = Object.fromEntries(WRITE_FIELDS.map((f) => [f, r[f]]));
       const old = sync.snapshot.get(r.id);
-      if (!old) inserts.push(row);
+      if (!old) inserts.push({ _client_id: r.id, ...row });
       else {
         seen.add(r.id);
         const changed = {};
@@ -1523,7 +1666,7 @@ async function pushChanges() {
     for (const r of query(`SELECT id, ${BC_FIELDS.join(', ')} FROM bin_counts`)) {
       const row = Object.fromEntries(BC_FIELDS.map((f) => [f, r[f]]));
       const old = sync.bcSnapshot.get(r.id);
-      if (!old) bcInserts.push(row);
+      if (!old) bcInserts.push({ _client_id: r.id, ...row });
       else {
         bcSeen.add(r.id);
         const changed = {};
@@ -1535,7 +1678,63 @@ async function pushChanges() {
   const bcDeletes = tablesDirty.binCounts ? [...sync.bcSnapshot.keys()].filter((id) => !bcSeen.has(id)) : [];
 
   if (deletes.length || updates.length || inserts.length || bcDeletes.length || bcUpdates.length || bcInserts.length) {
-    await apiFetch('/api/sync', { method: 'POST', body: JSON.stringify({ deletes, updates, inserts, bcDeletes, bcUpdates, bcInserts }) });
+    const resp = await apiFetch('/api/sync', { method: 'POST', body: JSON.stringify({ deletes, updates, inserts, bcDeletes, bcUpdates, bcInserts }) });
+    // Immediately advance local snapshots & remap any newly inserted local IDs to server IDs so
+    // a second edit arriving mid-flight (sync.dirty = true) sends a clean UPDATE instead of ever
+    // re-inserting the same row a second time.
+    const itemIdMap = Array.isArray(resp?.itemIdMap) ? resp.itemIdMap : [];
+    const bcIdMap = Array.isArray(resp?.bcIdMap) ? resp.bcIdMap : [];
+    if (itemIdMap.length || bcIdMap.length) {
+      dropStockTriggers(db);
+      db.exec('PRAGMA foreign_keys = OFF;');
+      db.exec('BEGIN');
+      if (itemIdMap.length) {
+        const tmpI = db.prepare('UPDATE items SET id = ? WHERE id = ?');
+        const tmpBcI = db.prepare('UPDATE bin_counts SET item_id = ? WHERE item_id = ?');
+        for (const [oldId] of itemIdMap) { tmpI.run([-oldId, oldId]); tmpBcI.run([-oldId, oldId]); }
+        for (const [oldId, newId] of itemIdMap) { tmpI.run([newId, -oldId]); tmpBcI.run([newId, -oldId]); }
+        tmpI.free(); tmpBcI.free();
+        for (const [oldId, newId] of itemIdMap) {
+          if (currentSearchItemId === oldId) currentSearchItemId = newId;
+          if (expandedItemId === oldId) expandedItemId = newId;
+        }
+      }
+      if (bcIdMap.length) {
+        const tmpB = db.prepare('UPDATE bin_counts SET id = ? WHERE id = ?');
+        for (const [oldId] of bcIdMap) tmpB.run([-oldId, oldId]);
+        for (const [oldId, newId] of bcIdMap) tmpB.run([newId, -oldId]);
+        tmpB.free();
+        for (const [oldId, newId] of bcIdMap) {
+          if (unlockedBinEntries.has(oldId)) { unlockedBinEntries.delete(oldId); unlockedBinEntries.add(newId); }
+        }
+      }
+      db.exec('COMMIT');
+      db.exec('PRAGMA foreign_keys = ON;');
+      restoreStockTriggers(db);
+    }
+    const itemLookup = new Map(itemIdMap);
+    for (const id of deletes) sync.snapshot.delete(id);
+    for (const u of updates) {
+      const prev = sync.snapshot.get(u.id);
+      if (prev) sync.snapshot.set(u.id, WRITE_FIELDS.map((f, i) => (f in u ? u[f] : prev[i])));
+    }
+    for (const r of inserts) {
+      const sid = itemLookup.get(r._client_id);
+      if (sid != null) sync.snapshot.set(sid, WRITE_FIELDS.map((f) => r[f]));
+    }
+    const bcLookup = new Map(bcIdMap);
+    for (const id of bcDeletes) sync.bcSnapshot.delete(id);
+    for (const u of bcUpdates) {
+      const prev = sync.bcSnapshot.get(u.id);
+      if (prev) sync.bcSnapshot.set(u.id, BC_FIELDS.map((f, i) => (f in u ? u[f] : prev[i])));
+    }
+    for (const r of bcInserts) {
+      const sid = bcLookup.get(r._client_id);
+      if (sid != null) {
+        const fixedItemId = itemLookup.get(Number(r.item_id)) ?? r.item_id;
+        sync.bcSnapshot.set(sid, BC_FIELDS.map((f) => (f === 'item_id' ? fixedItemId : r[f])));
+      }
+    }
   }
 }
 // A save (persist()) and the 4-second background poll (pollRemote()) both reach this, and only one
@@ -1549,8 +1748,10 @@ function ensureSynced() {
   if (!syncInFlight) syncInFlight = runSyncOnce().finally(() => { syncInFlight = null; });
   return syncInFlight;
 }
+let lastSyncError = null;
 async function runSyncOnce() {
   const pushing = sync.dirty;
+  lastSyncError = null;
   if (pushing) $('#savingOverlay').classList.remove('hidden');
   try {
     if (pushing) {
@@ -1565,10 +1766,19 @@ async function runSyncOnce() {
       }
     }
   } catch (ex) {
+    lastSyncError = ex;
     if (pushing) {
+      if (ex.isNetwork) {
+        // Offline / transient network drop: NEVER wipe local counts! Keep sync.dirty = true and
+        // show the offline badge so the next 4-second poll automatically retries /api/sync once back online.
+        sync.dirty = true;
+        setOnline(false);
+        toast('Offline — counts kept on this device and will sync automatically when signal returns.', 'warn');
+        return;
+      }
       toast(`Could not save online: ${ex.message}. Reloading the latest data.`, 'error');
-      // If rejected (e.g. session was frozen/closed, warehouse mismatch, or entry already exported),
-      // pull latest state across all tables so the client cleanly discards the rolled-back local writes.
+      // Explicit server rejection (e.g. session frozen/closed, warehouse mismatch, duplicate SKU,
+      // or entry already exported): pull latest state cleanly so rolled-back local writes are discarded.
       try { sync.dirty = false; sync.itemsVersion = -1; sync.sessionsVersion = -1; sync.binCountsVersion = -1; await pull(); render(); } catch {}
     } else setOnline(false);
   } finally {
@@ -1576,7 +1786,7 @@ async function runSyncOnce() {
   }
   // More pushes may have queued up (sync.dirty set again) while this run was in flight — service them
   // before resolving, so nothing this function's caller is waiting on gets left unpushed.
-  if (sync.dirty) return runSyncOnce();
+  if (sync.dirty && !lastSyncError) return runSyncOnce();
 }
 async function saveOnline() {
   sync.dirty = true;
@@ -1638,13 +1848,13 @@ function promptForAccessCode() {
           // Scope role exclusivity to the active count session for the selected warehouse so a
           // person who was Counter in a past session (e.g. Opening Stock) can serve as Verifier
           // in a brand-new monthly EOM/Cycle Count session.
-          const sessData = await apiFetch('/api/sessions').catch(() => null);
-          const loginSessionId = sessData
-            ? (sessData.activeByWarehouse?.[warehouse] ?? sessData.openingStockSessionId ?? null)
-            : null;
+          const sessData = await apiFetch('/api/sessions');
+          const loginSessionId = sessData.activeByWarehouse?.[warehouse]
+            ?? sessData.frozenByWarehouse?.[warehouse]
+            ?? (sessData.openingStockLocked ? null : (sessData.openingStockSessionId ?? null));
           const prevSess = currentSessionId;
           currentSessionId = loginSessionId;
-          const bcRows = await fetchBinCounts();
+          const bcRows = loginSessionId != null ? await fetchBinCounts() : [];
           currentSessionId = prevSess;
           const oppositeCol = role === 'verifier' ? 'counter_name' : 'verifier_name';
           const oppositeRole = role === 'verifier' ? 'Counter' : 'Verifier';
@@ -1675,11 +1885,24 @@ function promptForAccessCode() {
   });
 }
 $('#btnSignOut').addEventListener('click', () => {
-  lsDel(LS_ACCESS_CODE);
-  lsDel(LS_ROLE);
-  lsDel(LS_WAREHOUSE);
-  lsDel(LS_NAME);
-  location.reload();
+  const doSignOut = async () => {
+    if (ONLINE && (sync.dirty || syncInFlight)) {
+      try { await ensureSynced(); } catch {}
+    }
+    lsDel(LS_ACCESS_CODE);
+    lsDel(LS_ROLE);
+    lsDel(LS_WAREHOUSE);
+    lsDel(LS_NAME);
+    location.reload();
+  };
+  if (PHONE_APP) {
+    const msg = sync.dirty
+      ? 'You still have unsynced counts on this device — signing out will try to sync first. Continue?'
+      : 'Sign out of this device? You will need to re-enter your name, role, and warehouse.';
+    confirmBox('Sign out?', msg, 'Sign out', doSignOut);
+  } else {
+    doSignOut();
+  }
 });
 
 function seedSample() {
@@ -1797,6 +2020,7 @@ function binBreakdownHtml(itemId, physicalStock) {
         </tr>`).join('')
     : `<tr><td colspan="8" class="px-4 py-2 text-sm text-slate-400">${isCycleOrEom ? 'No counts yet.' : 'No bins counted yet.'}</td></tr>`;
   return `
+    <div class="overflow-x-auto">
     <table class="w-full border-t border-slate-100 bg-slate-50 text-sm">
       <thead>
         <tr class="text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -1823,7 +2047,8 @@ function binBreakdownHtml(itemId, physicalStock) {
           <td></td>
         </tr>
       </tfoot>
-    </table>`;
+    </table>
+    </div>`;
 }
 
 // Counted tab only (not All Items) — the item's reference photos, shown above the bin breakdown
@@ -1836,7 +2061,7 @@ function countedPhotosHtml(r) {
     <div>
       <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">${label}</div>
       ${src ? `<img src="${esc(src)}" data-counted-photo-view="${kind}" data-counted-photo-view-id="${r.id}" class="mt-1 h-20 w-28 cursor-pointer rounded-lg border border-slate-200 object-cover hover:ring-2 hover:ring-teal-400">` : ''}
-      <input type="file" accept="image/*" capture="environment" data-counted-photo="${kind}" data-counted-photo-id="${r.id}"
+      <input type="file" accept="image/*" data-counted-photo="${kind}" data-counted-photo-id="${r.id}"
         class="mt-1 block w-28 text-[10px] file:mr-1 file:rounded file:border-0 file:bg-teal-50 file:px-1.5 file:py-1 file:text-[10px] file:font-medium file:text-teal-800 hover:file:bg-teal-100">
     </div>`;
   return `
@@ -1858,19 +2083,15 @@ async function onCountedPhotoChosen(input) {
     render();
   } catch (ex) { toast(ex.message, 'error'); }
 }
-// A plain <a href="data:..." target="_blank"> is unreliable for this — Chrome often opens a blank
-// tab that needs a manual refresh before the data: URL actually paints. Writing the image straight
-// into an already-open blank window's DOM instead sidesteps that data: URL navigation entirely.
+// Inline lightbox modal so photo preview works reliably inside cross-origin iframes (where window.open
+// is often blocked) and on Android WebViews without leaving the page.
 function openPhotoPreview(src) {
-  const win = window.open('', '_blank');
-  if (!win) { toast('Pop-up blocked — allow pop-ups for this site to preview photos.', 'error'); return; }
-  win.document.title = 'Photo preview';
-  win.document.body.style.cssText = 'margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#111;';
-  const img = win.document.createElement('img');
-  img.src = src;
-  img.style.cssText = 'max-width:100%;max-height:100vh;';
-  win.document.body.appendChild(img);
+  if (!src) return;
+  $('#photoPreviewImg').src = src;
+  openModal('#photoPreviewModal');
 }
+$('#scBoxPhoto')?.addEventListener('click', () => { if ($('#scBoxPhoto').src) openPhotoPreview($('#scBoxPhoto').src); });
+$('#scItemPhoto')?.addEventListener('click', () => { if ($('#scItemPhoto').src) openPhotoPreview($('#scItemPhoto').src); });
 $('#countedRows').addEventListener('change', (e) => {
   const input = e.target.closest('[data-counted-photo]');
   if (input) onCountedPhotoChosen(input);
@@ -1888,7 +2109,20 @@ $('#countedRows').addEventListener('click', (e) => {
 // always calls render() fresh the moment the user actually switches to it. This is what makes a
 // single bin-count save fast even at full catalog size: it no longer pays for a screen nobody is
 // looking at.
-function render() {
+// Paginate "All Items" so typing or 4-second polling never builds 49,000 <tr> DOM nodes at once.
+const ALL_ITEMS_PAGE_SIZE = 200;
+let allItemsLimit = ALL_ITEMS_PAGE_SIZE;
+// When a 4-second background poll refreshes while a Counter/Verifier is actively typing inside
+// #scBinEntries (or scrolling a bin dropdown), defer redrawing #scBinEntries until blur so the
+// soft keyboard and uncommitted typing are never destroyed mid-entry.
+let pendingSearchCardRefresh = false;
+function isEditingSearchCard() {
+  const active = document.activeElement;
+  const binBox = $('#scBinEntries');
+  return openBinSuggestEntryId !== null || Boolean(active && binBox && binBox.contains(active));
+}
+
+function render(opts = {}) {
   if (!$('#tab-items').classList.contains('hidden')) {
     const t = totals();
     $('#statTotal').textContent = fmt(t.total);
@@ -1898,8 +2132,11 @@ function render() {
     $('#statMismatch').textContent = fmt(t.mismatch);
     $('#statManual').textContent = fmt(t.manual);
 
-    const rows = listItems();
-    $('#rowCount').textContent = `Showing ${fmt(rows.length)} of ${fmt(t.total)}`;
+    const allRows = listItems();
+    const rows = allRows.slice(0, allItemsLimit);
+    $('#rowCount').textContent = allRows.length > rows.length
+      ? `Showing ${fmt(rows.length)} of ${fmt(allRows.length)} matched (${fmt(t.total)} total)`
+      : `Showing ${fmt(rows.length)} of ${fmt(t.total)}`;
     // Only the layout that fits the screen is filled: a table on wide screens, a list on phones.
     const wide = WIDE.matches;
     $('#itemTable').classList.toggle('hidden', !wide);
@@ -1919,9 +2156,14 @@ function render() {
         </span>
         <span class="text-xl text-slate-300">›</span>
       </button></li>`).join('');
+    const hasMore = allRows.length > rows.length;
+    $('#itemLoadMoreWrap').classList.toggle('hidden', !hasMore);
+    if (hasMore) {
+      $('#btnItemLoadMore').textContent = `Show more (${fmt(allRows.length - rows.length)} remaining)`;
+    }
 
     const empty = $('#emptyState');
-    if (rows.length) { empty.classList.add('hidden'); }
+    if (allRows.length) { empty.classList.add('hidden'); }
     else {
       empty.classList.remove('hidden');
       empty.textContent = t.total ? 'No items match the current filters.' : 'No items yet. Tap “+” to add one, or Import a file.';
@@ -1965,8 +2207,13 @@ function render() {
   }
 
   if (typeof currentSearchItemId !== 'undefined' && currentSearchItemId) {
-    const sr = query('SELECT * FROM v_item_check WHERE id = ?', [currentSearchItemId])[0];
-    if (sr) renderSearchCard(sr, false);
+    if (!opts.forceSearchCard && isEditingSearchCard()) {
+      pendingSearchCardRefresh = true;
+    } else {
+      pendingSearchCardRefresh = false;
+      const sr = query('SELECT * FROM v_item_check WHERE id = ?', [currentSearchItemId])[0];
+      if (sr) renderSearchCard(sr, false);
+    }
   }
 
   const banner = $('#sampleBanner');
@@ -1974,6 +2221,10 @@ function render() {
   banner.classList.toggle('hidden', !showBanner);
   banner.classList.toggle('flex', showBanner);
 }
+$('#btnItemLoadMore')?.addEventListener('click', () => {
+  allItemsLimit += ALL_ITEMS_PAGE_SIZE;
+  render();
+});
 
 // ---------- Modals ----------
 function openModal(id) { const m = $(id); m.classList.remove('hidden'); m.classList.add('flex'); }
@@ -2153,6 +2404,8 @@ function openItemForm(id = null) {
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   const err = $('#itemError');
+  const submitBtn = form.querySelector('button[type="submit"]');
+  if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Saving…'; }
   try {
     const name = form.item_name.value.trim();
     const sku = form.sku.value.trim();
@@ -2162,47 +2415,37 @@ form.addEventListener('submit', async (e) => {
     const bin = warehouseHasBins(wh) ? form.bin_location.value.trim() : '';
     const notes = form.notes.value.trim();
     const active = form.active.checked ? 1 : 0;
-    if (editingId) {
+    const isEdit = !!editingId;
+    if (isEdit) {
       const existing = query('SELECT has_box_photo, has_item_photo FROM items WHERE id = ?', [editingId])[0];
-      // Untouched means this device just never had the real photo to begin with (the phone case) —
-      // keep whatever has_box_photo/has_item_photo already said rather than deriving it from
-      // formBoxPhoto, which would be null here for a reason that has nothing to do with the photo
-      // actually being gone.
       const hasBox = formBoxPhotoTouched ? (formBoxPhoto !== null ? 1 : 0) : existing.has_box_photo;
       const hasItem = formItemPhotoTouched ? (formItemPhoto !== null ? 1 : 0) : existing.has_item_photo;
       exec('UPDATE items SET item_ref=?, warehouse=?, category=?, bin_location=?, active=?, notes=?, box_photo=?, item_photo=?, has_box_photo=?, has_item_photo=? WHERE id=?',
         [ref, wh, category, bin, active, notes, formBoxPhoto, formItemPhoto, hasBox, hasItem, editingId]);
-      toast(`Updated ${sku}`);
     } else {
-      // Item Name is optional — "+ Add Item" is also used to log an item that isn't in the list yet,
-      // sometimes before its official name is known; SKU is still required to identify/match it.
       if (!sku) throw new Error('SKU is required.');
       const dup = findSku(sku);
       if (dup) throw new Error(`SKU "${dup.sku}" already exists (${dup.item_name}). SKUs are not case-sensitive.`);
-      // physical_stock defaults to 0 — Opening Stock Qty is never typed in; it fills in as bins get counted.
-      // source='manual' marks it as typed in here (the + Add Item form), not from a Zoho/CSV import.
-      // created_by is the phone login name (blank on the web app, which has no login identity).
       const createdBy = PHONE_APP && USER_NAME ? USER_NAME : '';
-      // stock_pool='with_stock' — being typed in here at all means it was just physically found, so
-      // it belongs in the phone's small loaded set like any other real, on-hand item.
       exec("INSERT INTO items (item_name, sku, item_ref, warehouse, category, bin_location, active, source, notes, created_by, box_photo, item_photo, has_box_photo, has_item_photo, stock_pool) VALUES (?,?,?,?,?,?,?,'manual',?,?,?,?,?,?,'with_stock')",
         [name, sku, ref, wh, category, bin, active, notes, createdBy, formBoxPhoto, formItemPhoto, formBoxPhoto !== null ? 1 : 0, formItemPhoto !== null ? 1 : 0]);
-      toast(`Added ${sku}`);
+    }
+    // Wait for /api/sync BEFORE closing the modal so a server rejection (e.g. SKU already exists
+    // in the server's 'no_stock' pool) keeps the user's entered details and captured photos intact.
+    await persist();
+    if (lastSyncError && !lastSyncError.isNetwork) {
+      throw lastSyncError;
     }
     closeModal(form);
-    // Awaited before opening the search card for a brand-new item — its id here is still the local,
-    // not-yet-synced autoincrement value; the server assigns its own real id on insert, and the pull
-    // that follows the push below swaps every local item row (including this one) over to the synced
-    // copy. Opening the card on the pre-sync id would leave it pointing at a row that no longer exists
-    // the moment that swap happens, breaking "+ Add new entry" (a bin_counts insert against that stale
-    // id fails its foreign key) for however long the sync round trip takes.
-    await persist();
-    render();
-    if (editingId) openInSearch(editingId);
+    toast(isEdit ? `Updated ${sku}` : `Added ${sku}`);
+    if (!ONLINE) render();
+    if (isEdit) openInSearch(editingId);
     else if (sku) { const created = findSku(sku); if (created) openInSearch(created.id); }
   } catch (ex) {
     err.textContent = ex.message;
     err.classList.remove('hidden');
+  } finally {
+    if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Save'; }
   }
 });
 
@@ -2362,12 +2605,24 @@ function syncFilters() {
   $('#fActive').value = state.active;
   $('#fStatus').value = state.status;
 }
-$('#fSearch').addEventListener('input', (e) => { state.search = e.target.value.trim(); render(); });
-$('#cSearch').addEventListener('input', (e) => { countedSearch = e.target.value.trim(); render(); });
-$('#fActive').addEventListener('change', (e) => { state.active = e.target.value; render(); });
-$('#fStatus').addEventListener('change', (e) => { state.status = e.target.value; render(); });
+let filterSearchTimer = null;
+let countedSearchTimer = null;
+$('#fSearch').addEventListener('input', (e) => {
+  state.search = e.target.value.trim();
+  allItemsLimit = ALL_ITEMS_PAGE_SIZE;
+  clearTimeout(filterSearchTimer);
+  filterSearchTimer = setTimeout(() => render(), 150);
+});
+$('#cSearch').addEventListener('input', (e) => {
+  countedSearch = e.target.value.trim();
+  clearTimeout(countedSearchTimer);
+  countedSearchTimer = setTimeout(() => render(), 150);
+});
+$('#fActive').addEventListener('change', (e) => { state.active = e.target.value; allItemsLimit = ALL_ITEMS_PAGE_SIZE; render(); });
+$('#fStatus').addEventListener('change', (e) => { state.status = e.target.value; allItemsLimit = ALL_ITEMS_PAGE_SIZE; render(); });
 $('#btnReset').addEventListener('click', () => {
   Object.assign(state, { search: '', active: 'all', status: 'all', source: 'all' });
+  allItemsLimit = ALL_ITEMS_PAGE_SIZE;
   syncFilters(); render();
 });
 $$('.stat-card').forEach((c) => c.addEventListener('click', () => {
@@ -2378,6 +2633,7 @@ $$('.stat-card').forEach((c) => c.addEventListener('click', () => {
     status: src ? 'all' : (k || 'all'),
     source: src || 'all',
   });
+  allItemsLimit = ALL_ITEMS_PAGE_SIZE;
   syncFilters(); render();
 }));
 
@@ -2536,6 +2792,23 @@ let openBinSuggestEntryId = null;
 // Positioned as `fixed`, computed from the input's own on-screen position, rather than `absolute`
 // inside the card — the card clips overflow for its rounded corners, which was cutting the dropdown
 // off on a bin entry near the bottom (especially on the phone, with less room below the list).
+function positionBinSuggestions(entryId) {
+  const box = $(`[data-be-bin-sugg="${entryId}"]`);
+  const input = $(`[data-be-bin="${entryId}"]`);
+  if (!box || !input || box.classList.contains('hidden')) return;
+  const rect = input.getBoundingClientRect();
+  const vpH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  const spaceBelow = vpH - rect.bottom - 8;
+  const boxH = Math.min(box.scrollHeight || 192, 192);
+  box.style.left = `${Math.max(8, rect.left)}px`;
+  box.style.width = `${rect.width}px`;
+  if (spaceBelow < Math.min(boxH, 140) && rect.top > spaceBelow) {
+    box.style.top = `${Math.max(8, rect.top - boxH - 4)}px`;
+  } else {
+    box.style.top = `${rect.bottom + 4}px`;
+  }
+}
+
 function renderBinSuggestions(entryId, typed) {
   const box = $(`[data-be-bin-sugg="${entryId}"]`);
   const input = $(`[data-be-bin="${entryId}"]`);
@@ -2543,16 +2816,8 @@ function renderBinSuggestions(entryId, typed) {
   const raw = typed.trim();
   const q = raw.toLowerCase();
   const matches = (q ? currentItemBins.filter((b) => b.toLowerCase().includes(q)) : currentItemBins).slice(0, 30);
-  // Offered whenever what's typed isn't already one of the warehouse's known bins — covers a bin
-  // missing from the list, or a genuinely new one, without leaving counting stuck on picking from a
-  // fixed list. Saved as free text either way (the input always accepted typing); this option mainly
-  // makes that discoverable, and confirms the pick the same way choosing a listed bin does.
   const showAddNew = raw !== '' && !currentItemKnownBins.some((b) => b.toLowerCase() === q);
   if (!matches.length && !showAddNew) { hideBinSuggestions(entryId); return; }
-  const rect = input.getBoundingClientRect();
-  box.style.left = `${rect.left}px`;
-  box.style.top = `${rect.bottom + 4}px`;
-  box.style.width = `${rect.width}px`;
   box.innerHTML = matches.map((b) => `
     <div data-be-pick="${entryId}" data-be-pick-value="${esc(b)}"
       class="cursor-pointer px-3 py-1.5 text-slate-700 hover:bg-teal-50 active:bg-teal-100">${esc(b)}</div>`).join('')
@@ -2561,6 +2826,7 @@ function renderBinSuggestions(entryId, typed) {
       class="cursor-pointer border-t border-slate-100 px-3 py-1.5 font-medium text-teal-700 hover:bg-teal-50 active:bg-teal-100">+ Add bin location "${esc(raw)}"</div>` : '');
   box.classList.remove('hidden');
   openBinSuggestEntryId = entryId;
+  positionBinSuggestions(entryId);
 }
 
 function hideBinSuggestions(entryId) {
@@ -2568,35 +2834,39 @@ function hideBinSuggestions(entryId) {
   if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
   if (openBinSuggestEntryId === entryId) openBinSuggestEntryId = null;
 }
-// Repositions on scroll instead of hiding — focusing the input can itself trigger an auto-scroll
-// (the browser scrolling the field above the keyboard), which fired a 'scroll' event the instant
-// the dropdown appeared and immediately hid it again, same failure as the earlier 'resize' one.
-// Recomputing its position keeps it correctly anchored through a real user scroll too.
-window.addEventListener('scroll', () => {
+// Ignore scroll events inside the dropdown itself so scrolling the bin list never resets scrollTop,
+// and only reposition coordinates (never rebuild innerHTML) when the outer page scrolls.
+window.addEventListener('scroll', (ev) => {
   if (openBinSuggestEntryId === null) return;
-  const input = $(`[data-be-bin="${openBinSuggestEntryId}"]`);
-  if (input) renderBinSuggestions(openBinSuggestEntryId, input.value);
+  if (ev.target && ev.target.closest && ev.target.closest('[data-be-bin-sugg]')) return;
+  positionBinSuggestions(openBinSuggestEntryId);
 }, true);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', () => {
+    if (openBinSuggestEntryId !== null) positionBinSuggestions(openBinSuggestEntryId);
+  });
+}
 
 function renderBinEntries(itemId) {
   if (PHONE_APP) {
-    // The mobile app only shows drafts in progress, plus any submitted entry still under MISMATCH —
-    // shown as the exact same full entry card as a draft (bin, Counter in red, Verifier, disabled
-    // "Submitted" button), same as the web app always shows it, so a phone-only user can see *why*
-    // it's mismatched and fix it right there (fields stay editable per role even once submitted).
-    // A submitted MATCH entry drops out of this list entirely (the record isn't deleted; the web
-    // app's views still show it either way) and is only counted in the note below.
     const drafts = query('SELECT * FROM bin_counts WHERE item_id = ? AND submitted = 0 ORDER BY id', [itemId]);
     const mismatched = query(
       `SELECT * FROM bin_counts WHERE item_id = ? AND submitted = 1
        AND counter_count IS NOT NULL AND verifier_count IS NOT NULL AND counter_count <> verifier_count
        ORDER BY id`, [itemId]);
-    const matched = query(
-      `SELECT COUNT(*) AS n FROM bin_counts WHERE item_id = ? AND submitted = 1
-       AND counter_count IS NOT NULL AND verifier_count IS NOT NULL AND counter_count = verifier_count`,
-      [itemId])[0].n;
-    const note = matched > 0
-      ? `<p class="text-sm text-slate-500">${matched} ${currentItemHasBins ? (matched === 1 ? 'bin' : 'bins') : (matched === 1 ? 'count' : 'counts')} already submitted.</p>`
+    const matchedRows = query(
+      `SELECT bin_location, verifier_count, adjustment_export_id FROM bin_counts WHERE item_id = ? AND submitted = 1
+       AND counter_count IS NOT NULL AND verifier_count IS NOT NULL AND counter_count = verifier_count
+       ORDER BY id`,
+      [itemId]);
+    const matchedSummary = matchedRows.map((m) => {
+      const tag = m.adjustment_export_id != null ? ' · Posted' : '';
+      return currentItemHasBins
+        ? `<span class="inline-block rounded bg-emerald-50 px-1.5 py-0.5 text-xs font-medium text-emerald-800 ring-1 ring-emerald-200">${esc(m.bin_location || '—')} (${fmt(m.verifier_count)}${tag})</span>`
+        : `<span class="inline-block rounded bg-emerald-50 px-1.5 py-0.5 text-xs font-medium text-emerald-800 ring-1 ring-emerald-200">${fmt(m.verifier_count)} pcs${tag}</span>`;
+    }).join(' ');
+    const note = matchedRows.length > 0
+      ? `<div class="rounded-lg bg-slate-50 px-2.5 py-2 text-xs text-slate-600 ring-1 ring-slate-200/70"><span class="font-semibold text-slate-700">Already submitted (${matchedRows.length}):</span> <span class="mt-1 flex flex-wrap gap-1">${matchedSummary}</span></div>`
       : '';
     const mismatchHtml = mismatched.map(binEntryHtml).join('');
     const draftsHtml = drafts.map(binEntryHtml).join('');
@@ -2650,41 +2920,50 @@ function claimItemWarehouse(itemId) {
 }
 
 async function saveBinCountField(entryId, field, input) {
+  if (isCurrentSessionLocked()) { toast(phoneLockMessage() || 'This count session is frozen or closed.', 'error'); return; }
   const v = parseCount(input.value);
   if (v === undefined) {
     toast('Count must be a whole number, 0 or more.', 'error');
     input.focus();
     return;
   }
-  // Stamp who saved it (phone app only — the web app has no per-device login identity).
+  const curRow = query(`SELECT item_id, ${field} AS cur_val FROM bin_counts WHERE id = ?`, [entryId])[0];
+  if (!curRow || curRow.cur_val === v) return; // skip duplicate change/blur fire with unchanged value
   const nameCol = field === 'counter_count' ? 'counter_name' : field === 'verifier_count' ? 'verifier_name' : null;
   if (nameCol && USER_NAME) exec(`UPDATE bin_counts SET ${field} = ?, ${nameCol} = ? WHERE id = ?`, [v, USER_NAME, entryId]);
   else exec(`UPDATE bin_counts SET ${field} = ? WHERE id = ?`, [v, entryId]);
   if (field === 'counter_count' || field === 'verifier_count') {
-    const row = query('SELECT item_id FROM bin_counts WHERE id = ?', [entryId])[0];
-    if (row) claimItemWarehouse(row.item_id);
+    claimItemWarehouse(curRow.item_id);
   }
-  // Wait for the sync round trip before re-rendering the list — otherwise a newly-added entry's
-  // locally-assigned id could still be showing in the DOM when the server reassigns it, and the
-  // next save against that stale id would silently match nothing.
+  const savedForItem = currentSearchItemId;
   await persist();
-  render();
-  renderBinEntries(currentSearchItemId);
-  refreshSearchCardStatus();
+  if (currentSearchItemId === savedForItem) render({ forceSearchCard: true });
 }
 
 async function saveBinEntryLocation(entryId, input) {
-  const hadBin = input.value.trim() !== '';
-  exec('UPDATE bin_counts SET bin_location = ? WHERE id = ?', [input.value.trim(), entryId]);
+  if (isCurrentSessionLocked()) { toast(phoneLockMessage() || 'This count session is frozen or closed.', 'error'); return; }
+  const val = input.value.trim();
+  const curRow = query('SELECT item_id, bin_location FROM bin_counts WHERE id = ?', [entryId])[0];
+  if (!curRow || String(curRow.bin_location || '').trim() === val) return; // prevent pointerup + change double-save
+  const hadBin = val !== '';
+  if (hadBin) {
+    const dup = query(
+      'SELECT id, submitted FROM bin_counts WHERE item_id = ? AND id <> ? AND LOWER(TRIM(bin_location)) = LOWER(?) LIMIT 1',
+      [curRow.item_id, entryId, val],
+    )[0];
+    if (dup) {
+      toast(`Heads up: bin "${val}" already has ${dup.submitted ? 'a submitted' : 'an existing'} count for this SKU — duplicate rows will be summed.`, 'warn');
+    }
+  }
+  exec('UPDATE bin_counts SET bin_location = ? WHERE id = ?', [val, entryId]);
+  const savedForItem = currentSearchItemId;
   await persist();
-  render();
-  // Re-render so the Counter/Verifier fields unlock immediately once a bin is picked, instead of
-  // staying disabled until some other action happens to redraw the list.
-  renderBinEntries(currentSearchItemId);
-  // Continue the natural flow straight into whichever count field this device can edit.
+  if (currentSearchItemId !== savedForItem) return;
+  render({ forceSearchCard: true });
   if (hadBin) {
     const next = $(`[data-be-col="counter_count"][data-be-id="${entryId}"]:not([disabled])`)
-      || $(`[data-be-col="verifier_count"][data-be-id="${entryId}"]:not([disabled])`);
+      || $(`[data-be-col="verifier_count"][data-be-id="${entryId}"]:not([disabled])`)
+      || $$('#scBinEntries [data-be-col="counter_count"]:not([disabled]), #scBinEntries [data-be-col="verifier_count"]:not([disabled])')[0];
     if (next) next.focus();
   }
 }
@@ -2692,18 +2971,24 @@ async function saveBinEntryLocation(entryId, input) {
 // Commitment fields (type/ref/notes) are plain text/select — no numeric parsing, unlike
 // saveBinCountField's counter_count/verifier_count/commitment_qty.
 async function saveBinTextField(entryId, field, input) {
-  exec(`UPDATE bin_counts SET ${field} = ? WHERE id = ?`, [input.value.trim(), entryId]);
+  if (isCurrentSessionLocked()) { toast(phoneLockMessage() || 'This count session is frozen or closed.', 'error'); return; }
+  const val = input.value.trim();
+  const curRow = query(`SELECT ${field} AS cur_val FROM bin_counts WHERE id = ?`, [entryId])[0];
+  if (!curRow || String(curRow.cur_val ?? '') === val) return;
+  exec(`UPDATE bin_counts SET ${field} = ? WHERE id = ?`, [val, entryId]);
+  const savedForItem = currentSearchItemId;
   await persist();
-  render();
-  renderBinEntries(currentSearchItemId);
-  refreshSearchCardStatus();
+  if (currentSearchItemId === savedForItem) render({ forceSearchCard: true });
 }
 
 // Both Counter and Verifier are confirmed filled (the Submit button is disabled otherwise) — save
 // them together and mark the entry submitted. A new entry for a different bin only appears when
 // "+ Add new entry" is tapped — Submit itself no longer opens one automatically.
+const submittingEntries = new Set();
 async function submitBinEntry(entryId) {
-  if (PHONE_APP && ROLE !== 'verifier') return; // defensive — the button should already be disabled
+  if (PHONE_APP && ROLE !== 'verifier') return;
+  if (isCurrentSessionLocked()) { toast(phoneLockMessage() || 'This count session is frozen or closed.', 'error'); return; }
+  if (submittingEntries.has(entryId)) return;
   const cInput = $(`[data-be-col="counter_count"][data-be-id="${entryId}"]`);
   const vInput = $(`[data-be-col="verifier_count"][data-be-id="${entryId}"]`);
   const binInput = $(`[data-be-bin="${entryId}"]`);
@@ -2714,8 +2999,8 @@ async function submitBinEntry(entryId) {
     toast('Count must be a whole number, 0 or more.', 'error');
     return;
   }
-  if (c === null || v === null) return; // Submit should be disabled in this case; guard just in case
-  if (c !== v) { // defensive — the button should already be disabled while Counter and Verifier disagree
+  if (c === null || v === null) return;
+  if (c !== v) {
     toast('Counter and Verifier counts do not match — recheck the quantity before submitting.', 'error');
     return;
   }
@@ -2725,19 +3010,25 @@ async function submitBinEntry(entryId) {
     binInput.focus();
     return;
   }
-  // Submit only ever runs on the Verifier device, so only verifier_name is stamped here —
-  // counter_name was already set (if at all) when the Counter device saved its own field.
-  if (USER_NAME) {
-    exec('UPDATE bin_counts SET bin_location = ?, counter_count = ?, verifier_count = ?, verifier_name = ?, submitted = 1 WHERE id = ?', [bin, c, v, USER_NAME, entryId]);
-  } else {
-    exec('UPDATE bin_counts SET bin_location = ?, counter_count = ?, verifier_count = ?, submitted = 1 WHERE id = ?', [bin, c, v, entryId]);
+  submittingEntries.add(entryId);
+  const btn = $(`[data-be-submit="${entryId}"]`);
+  if (btn) { btn.disabled = true; btn.textContent = 'Submitting…'; }
+  const savedForItem = currentSearchItemId;
+  try {
+    if (USER_NAME) {
+      exec('UPDATE bin_counts SET bin_location = ?, counter_count = ?, verifier_count = ?, verifier_name = ?, submitted = 1 WHERE id = ?', [bin, c, v, USER_NAME, entryId]);
+    } else {
+      exec('UPDATE bin_counts SET bin_location = ?, counter_count = ?, verifier_count = ?, submitted = 1 WHERE id = ?', [bin, c, v, entryId]);
+    }
+    claimItemWarehouse(savedForItem);
+    await persist();
+    if (currentSearchItemId === savedForItem) render({ forceSearchCard: true });
+    if (!lastSyncError || lastSyncError.isNetwork) {
+      toast(currentItemHasBins ? 'Bin entry submitted' : 'Count submitted');
+    }
+  } finally {
+    submittingEntries.delete(entryId);
   }
-  claimItemWarehouse(currentSearchItemId);
-  await persist();
-  render();
-  renderBinEntries(currentSearchItemId);
-  refreshSearchCardStatus();
-  toast(currentItemHasBins ? 'Bin entry submitted' : 'Count submitted');
 }
 
 function refreshSearchCardStatus() {
@@ -2789,48 +3080,52 @@ function renderSearchCard(r, setFocus = true) {
   $('#scBtnToggleActive').textContent = r.active ? 'Mark inactive' : 'Mark active';
 }
 
+let addingBinEntry = false;
 async function addBinEntry() {
-  if (!currentSearchItemId) return;
-  if (isCurrentSessionLocked()) { toast('This count session is frozen or closed.', 'error'); return; }
-  const curItem = query('SELECT warehouse FROM items WHERE id = ?', [currentSearchItemId])[0];
-  const entryWh = effectiveWarehouseForItem(curItem?.warehouse || '');
-  // Left blank (not pre-filled from the item's home bin) — a new entry is meant for a different
-  // bin, and the datalist dropdown is still right there to pick one.
-  exec('INSERT INTO bin_counts (item_id, session_id, warehouse, bin_location, counter_count, verifier_count, submitted) VALUES (?, ?, ?, ?, NULL, NULL, 0)',
-    [currentSearchItemId, currentSessionId, entryWh, '']);
-  claimItemWarehouse(currentSearchItemId);
-  // Wait for the sync round trip so the list re-renders with the server-confirmed id — a save
-  // against a still-local id would silently match nothing once the background sync reassigns it.
-  await persist();
-  render();
-  renderBinEntries(currentSearchItemId);
-  refreshSearchCardStatus();
-  setTimeout(() => {
-    const entries = $$('#scBinEntries [data-be-entry]');
-    const last = entries[entries.length - 1];
-    if (!last) return;
-    const lastId = Number(last.dataset.beEntry);
-    if (!PHONE_APP) {
-      // A freshly added entry is obviously meant to be typed into right away — start it unlocked
-      // instead of making the user immediately tap "Edit" on the thing they just created.
-      unlockedBinEntries.add(lastId);
-      renderBinEntries(currentSearchItemId);
-    }
-    const toFocus = currentItemHasBins
-      ? $(`[data-be-bin="${lastId}"]`)
-      : ($(`[data-be-col="counter_count"][data-be-id="${lastId}"]:not([disabled])`)
-        || $(`[data-be-col="verifier_count"][data-be-id="${lastId}"]:not([disabled])`));
-    if (toFocus) toFocus.focus();
-  }, 50);
+  if (!currentSearchItemId || addingBinEntry) return;
+  if (isCurrentSessionLocked()) { toast(phoneLockMessage() || 'This count session is frozen or closed.', 'error'); return; }
+  addingBinEntry = true;
+  const addBtn = $('#scBtnAddBin');
+  if (addBtn) addBtn.disabled = true;
+  const targetItemId = currentSearchItemId;
+  try {
+    const curItem = query('SELECT warehouse FROM items WHERE id = ?', [targetItemId])[0];
+    const entryWh = effectiveWarehouseForItem(curItem?.warehouse || '');
+    exec('INSERT INTO bin_counts (item_id, session_id, warehouse, bin_location, counter_count, verifier_count, submitted) VALUES (?, ?, ?, ?, NULL, NULL, 0)',
+      [targetItemId, currentSessionId, entryWh, '']);
+    claimItemWarehouse(targetItemId);
+    await persist();
+    if (currentSearchItemId !== targetItemId) return;
+    render({ forceSearchCard: true });
+    setTimeout(() => {
+      if (currentSearchItemId !== targetItemId) return;
+      const entries = $$('#scBinEntries [data-be-entry]');
+      const last = entries[entries.length - 1];
+      if (!last) return;
+      const lastId = Number(last.dataset.beEntry);
+      if (!PHONE_APP) {
+        unlockedBinEntries.add(lastId);
+        renderBinEntries(targetItemId);
+      }
+      const toFocus = currentItemHasBins
+        ? $(`[data-be-bin="${lastId}"]`)
+        : ($(`[data-be-col="counter_count"][data-be-id="${lastId}"]:not([disabled])`)
+          || $(`[data-be-col="verifier_count"][data-be-id="${lastId}"]:not([disabled])`));
+      if (toFocus) toFocus.focus();
+    }, 50);
+  } finally {
+    addingBinEntry = false;
+    if (addBtn) addBtn.disabled = false;
+  }
 }
 
 function deleteBinEntry(entryId) {
-  confirmBox('Delete this bin entry?', 'This count entry will be permanently removed.', 'Delete', async () => {
+  if (isCurrentSessionLocked()) { toast(phoneLockMessage() || 'This count session is frozen or closed.', 'error'); return; }
+  const targetItemId = currentSearchItemId;
+  confirmBox(currentItemHasBins ? 'Delete this bin entry?' : 'Delete this count entry?', 'This count entry will be permanently removed.', 'Delete', async () => {
     exec('DELETE FROM bin_counts WHERE id = ?', [entryId]);
     await persist();
-    render();
-    renderBinEntries(currentSearchItemId);
-    refreshSearchCardStatus();
+    if (currentSearchItemId === targetItemId) render({ forceSearchCard: true });
   });
 }
 
@@ -2876,19 +3171,21 @@ function doTabSearch() {
   }
   $('#btnClearSearch').classList.remove('hidden');
 
-  // Exact SKU match first (barcode scanner)
-  const exact = query(`SELECT * FROM v_item_check WHERE UPPER(sku) = UPPER(?)`, [q])[0];
+  // Exact SKU match first (barcode scanner) — uses items.sku UNIQUE COLLATE NOCASE index in O(log N)
+  // instead of a full-table scan via UPPER(sku).
+  const exactIdRow = query('SELECT id FROM items WHERE sku = ? LIMIT 1', [q])[0];
+  const exact = exactIdRow ? query('SELECT * FROM v_item_check WHERE id = ?', [exactIdRow.id])[0] : null;
   if (exact) {
     $('#tabSearchMsg').textContent = `Showing exact SKU match: ${exact.sku}`;
     $('#tabSearchMsg').className = 'mt-2 text-xs sm:text-sm text-teal-700 font-medium';
-      renderSearchCard(exact);
+    renderSearchCard(exact);
     return;
   }
 
-  // Broader search
-  const like = `%${q}%`;
+  // Broader search (escape SQL % and _ wildcards so SKUs containing underscores match literally)
+  const like = '%' + q.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
   const rows = query(
-    `SELECT * FROM v_item_check WHERE (sku LIKE ? OR item_name LIKE ? OR item_ref LIKE ? OR warehouse LIKE ? OR bin_location LIKE ?) ORDER BY item_name COLLATE NOCASE LIMIT 50`,
+    `SELECT * FROM v_item_check WHERE (sku LIKE ? ESCAPE '\\' OR item_name LIKE ? ESCAPE '\\' OR item_ref LIKE ? ESCAPE '\\' OR warehouse LIKE ? ESCAPE '\\' OR bin_location LIKE ? ESCAPE '\\') ORDER BY item_name COLLATE NOCASE LIMIT 50`,
     [like, like, like, like, like]
   );
 
@@ -2972,6 +3269,9 @@ async function requestItem(overrideQuery) {
         insertBinCountRows(db, [b]);
         sync.bcSnapshot.set(b.id, BC_FIELDS.map((f) => b[f]));
       }
+      // Recompute this item's local physical_stock strictly from the active session's bin_counts so
+      // Opening Stock totals never bleed into Cycle Count display for a newly requested item.
+      recomputeSessionPhysicalStock(db, item.id);
       render();
       openInSearch(item.id);
       toast(`Found ${item.sku} — ready to count.`);
@@ -3096,11 +3396,19 @@ $('#searchItemCard').addEventListener('focusin', (e) => {
 });
 $('#searchItemCard').addEventListener('focusout', (e) => {
   const bin = e.target.closest('[data-be-bin]');
-  if (!bin) return;
-  const entryId = Number(bin.dataset.beBin);
-  // Slight delay so a tap on a suggestion (pointerdown fires first, but focusout can still land
-  // before the pick handler if the browser orders them that way) isn't hidden out from under it.
-  setTimeout(() => hideBinSuggestions(entryId), 150);
+  if (bin) {
+    const entryId = Number(bin.dataset.beBin);
+    setTimeout(() => hideBinSuggestions(entryId), 150);
+  }
+  // If a background 4-second poll deferred redrawing #scBinEntries while the user was typing,
+  // apply it smoothly once focus leaves #scBinEntries (and no save is in progress).
+  setTimeout(() => {
+    if (pendingSearchCardRefresh && !isEditingSearchCard() && !syncInFlight && !sync.dirty) {
+      pendingSearchCardRefresh = false;
+      const sr = currentSearchItemId ? query('SELECT * FROM v_item_check WHERE id = ?', [currentSearchItemId])[0] : null;
+      if (sr) renderSearchCard(sr, false);
+    }
+  }, 180);
 });
 $('#searchItemCard').addEventListener('input', (e) => {
   const input = e.target.closest('[data-be-col]');
@@ -3126,16 +3434,15 @@ $('#searchItemCard').addEventListener('keydown', (e) => {
       const entryId = Number(input.dataset.beId);
       if (input.dataset.beCol === 'counter_count') {
         e.preventDefault();
-        saveBinCountField(entryId, 'counter_count', input);
-        const v = $(`[data-be-col="verifier_count"][data-be-id="${entryId}"]`);
+        // Moving focus/blurring triggers `change` once — avoids double-firing saveBinCountField().
+        const v = $(`[data-be-col="verifier_count"][data-be-id="${entryId}"]:not([disabled])`);
         if (v) { v.focus(); v.select(); }
+        else input.blur();
       } else if (input.dataset.beCol === 'verifier_count') {
         e.preventDefault();
-        // submitBinEntry reads both inputs' live values itself, so it doesn't need to wait on the
-        // Counter field's own (possibly still in-flight) save to have landed first.
         const btn = $(`[data-be-submit="${entryId}"]`);
         if (btn && !btn.disabled) submitBinEntry(entryId);
-        else saveBinCountField(entryId, 'verifier_count', input);
+        else input.blur();
       }
       return;
     }
@@ -3190,12 +3497,35 @@ const ZOHO_OB_HEADERS = ['Item Name', 'SKU', 'Opening Stock', 'Opening Stock Val
   'Track Batches', 'Enable Bin Tracking', 'Location Name', 'Batch Reference#', 'Manufacturer Batch#',
   'Manufactured Date', 'Expiry Date', 'Quantity In', 'Bin Name', 'Bin Quantity', 'Serial Numbers'];
 function zohoOpeningBalanceRows() {
-  // "Reserved for SO" stock still counts as Opening Stock unchanged, since the SO itself gets
-  // re-raised against it.
-  return query(`SELECT i.item_name, i.sku, COALESCE(NULLIF(bc.warehouse, ''), i.warehouse) AS warehouse, i.physical_stock, bc.bin_location, bc.verifier_count, bc.commitment_type, bc.commitment_qty
-                FROM bin_counts bc JOIN items i ON i.id = bc.item_id
-                WHERE bc.submitted = 1
-                ORDER BY i.item_name COLLATE NOCASE, i.sku, bc.bin_location`);
+  // Matches /api/create-opening-stock: only submitted, Counter=Verifier matched, non-manual items.
+  // "Reserved for SO" stock still counts as Opening Stock unchanged. For binless warehouses
+  // (HC WH2 SPEAKER), collapse multiple count rows into a single warehouse-level row per SKU.
+  const raw = query(`SELECT i.item_name, i.sku, COALESCE(NULLIF(bc.warehouse, ''), i.warehouse) AS warehouse, i.physical_stock, bc.bin_location, bc.verifier_count, bc.commitment_type, bc.commitment_qty
+                     FROM bin_counts bc JOIN items i ON i.id = bc.item_id
+                     WHERE bc.submitted = 1
+                       AND bc.counter_count IS NOT NULL
+                       AND bc.verifier_count IS NOT NULL
+                       AND bc.counter_count = bc.verifier_count
+                       AND i.source <> 'manual'
+                     ORDER BY i.item_name COLLATE NOCASE, i.sku, bc.bin_location`);
+  const out = [];
+  const binlessSeen = new Map();
+  for (const r of raw) {
+    if (!warehouseHasBins(r.warehouse)) {
+      const k = `${String(r.sku).toLowerCase()}|${String(r.warehouse).toLowerCase()}`;
+      const existing = binlessSeen.get(k);
+      if (existing) {
+        existing.verifier_count += Number(r.verifier_count || 0);
+      } else {
+        const copy = { ...r, bin_location: '', verifier_count: Number(r.verifier_count || 0) };
+        binlessSeen.set(k, copy);
+        out.push(copy);
+      }
+    } else {
+      out.push(r);
+    }
+  }
+  return out;
 }
 function exportZohoOpeningBalance() {
   const rows = zohoOpeningBalanceRows();
@@ -3336,23 +3666,31 @@ $('#osPushBtn').addEventListener('click', () => {
 });
 
 // ---------- Count Sessions & Automated Inventory Adjustment (Inventory Subsystem) ----------
+let sessionSwitchSeq = 0;
 async function switchWebSession(sessionId) {
-  // Flush any pending local edits to the previous session BEFORE switching so nothing gets lost.
+  const mySeq = ++sessionSwitchSeq;
+  const prevId = currentSessionId;
+  const nextId = Number(sessionId);
   if (ONLINE && (sync.dirty || syncInFlight)) {
     try { await ensureSynced(); } catch {}
   }
-  currentSessionId = Number(sessionId);
-  renderSessionUI();
-  if (!ONLINE || !db) return;
+  if (mySeq !== sessionSwitchSeq) return;
+  if (!ONLINE || !db) {
+    currentSessionId = nextId;
+    renderSessionUI();
+    return;
+  }
   try {
+    currentSessionId = nextId;
     const bcRows = await fetchBinCounts();
+    if (mySeq !== sessionSwitchSeq) return;
     reloadBinCounts(bcRows);
-    render();
-    if (currentSearchItemId) {
-      const r = query('SELECT * FROM v_item_check WHERE id = ?', [currentSearchItemId])[0];
-      if (r) renderSearchCard(r, false);
-    }
+    renderSessionUI();
+    render({ forceSearchCard: true });
   } catch (ex) {
+    if (mySeq !== sessionSwitchSeq) return;
+    currentSessionId = prevId;
+    renderSessionUI();
     toast(`Could not load session counts: ${ex.message}`, 'error');
   }
 }
@@ -3659,13 +3997,16 @@ function renderAdjustmentPreview(data) {
   $('#adjCreateBtn').disabled = !data.ready.length || !lastSubsystemMeta?.configured;
 }
 
+let adjPreviewSeq = 0;
 async function refreshAdjustmentPreview() {
   const s = currentSessionObj();
   if (!s || s.mode === 'opening_stock') return;
+  const mySeq = ++adjPreviewSeq;
   $('#adjTitle').textContent = `Generate Inventory Adjustment · ${s.name} (${s.warehouse_scope})`;
   $('#adjSummary').textContent = 'Checking live Zoho stock via Inventory Subsystem…';
   $('#adjBody').innerHTML = '';
   $('#adjCreateBtn').disabled = true;
+  $('#adjRefreshBtn').disabled = true;
   lastAdjPreview = null;
   try {
     const includeDrifted = $('#adjIncludeDrifted').checked;
@@ -3673,11 +4014,15 @@ async function refreshAdjustmentPreview() {
       method: 'POST',
       body: JSON.stringify({ includeDrifted }),
     });
+    if (mySeq !== adjPreviewSeq) return;
     lastAdjPreview = data;
     renderAdjustmentPreview(data);
   } catch (ex) {
+    if (mySeq !== adjPreviewSeq) return;
     $('#adjSummary').textContent = `Preview failed: ${ex.message}`;
     $('#adjBody').innerHTML = `<p class="rounded-lg bg-red-50 p-3 text-xs text-red-700">${esc(ex.message)}</p>`;
+  } finally {
+    if (mySeq === adjPreviewSeq) $('#adjRefreshBtn').disabled = false;
   }
 }
 
@@ -3692,6 +4037,7 @@ async function openGenerateAdjustment() {
   try {
     await loadSubsystemMetaIntoModal();
   } catch (ex) {
+    lastSubsystemMeta = null;
     toast(`Could not load Inventory Subsystem settings: ${ex.message}`, 'warn');
   }
   await refreshAdjustmentPreview();
@@ -3708,8 +4054,12 @@ $('#adjBody').addEventListener('click', async (ev) => {
   btn.textContent = 'Retrying…';
   try {
     const resp = await apiFetch(`/api/adjustment-exports/${Number(btn.dataset.retryExport)}/retry`, { method: 'POST', body: '{}' });
-    toast(`Created ${resp.request_no || 'IA'} (${resp.status}) in Inventory Subsystem.`);
+    const statusNote = resp.auto_approved ? `${resp.status} · auto-approved` : resp.status;
+    toast(`Created ${resp.request_no || 'IA'} (${statusNote}) in Inventory Subsystem.`);
     await fetchSessions();
+    const bcRows = await fetchBinCounts();
+    reloadBinCounts(bcRows);
+    render();
     await refreshAdjustmentPreview();
   } catch (ex) {
     toast(`Retry failed: ${ex.message}`, 'error');
@@ -3726,6 +4076,7 @@ async function commitInventoryAdjustment() {
   const btn = $('#adjCreateBtn');
   btn.disabled = true;
   btn.textContent = 'Creating IA…';
+  let succeeded = false;
   try {
     const resp = await apiFetch(`/api/sessions/${s.id}/create-adjustment`, {
       method: 'POST',
@@ -3742,10 +4093,14 @@ async function commitInventoryAdjustment() {
         created_by: USER_NAME || 'Web Admin',
       }),
     });
-    const createdNos = (resp.batches || []).filter((b) => b.ok).map((b) => `${b.request_no} (${b.status})`);
+    const okBatches = (resp.batches || []).filter((b) => b.ok);
+    const createdNos = okBatches.map((b) => `${b.request_no} (${b.auto_approved ? 'Auto-approved' : (b.deferred_submit ? 'DRAFT >25 lines' : b.status)})`);
     const failedCount = (resp.batches || []).filter((b) => !b.ok).length;
+    const unresolvedCount = okBatches.reduce((sum, b) => sum + ((b.unresolved_lines || []).length), 0);
     if (createdNos.length) toast(`Created in Inventory Subsystem: ${createdNos.join(', ')}`);
+    if (unresolvedCount) toast(`${unresolvedCount} line${unresolvedCount === 1 ? '' : 's'} could not be resolved in Zoho — check the IA in Inventory Subsystem.`, 'warn');
     if (failedCount) toast(`${failedCount} batch${failedCount === 1 ? '' : 'es'} failed — see Exported Batches to retry.`, 'error');
+    succeeded = true;
     await fetchSessions();
     const bcRows = await fetchBinCounts();
     reloadBinCounts(bcRows);
@@ -3755,6 +4110,9 @@ async function commitInventoryAdjustment() {
     toast(`Could not create Inventory Adjustment: ${ex.message}`, 'error');
   } finally {
     btn.textContent = 'Create Inventory Adjustment';
+    if (!succeeded) {
+      btn.disabled = !(lastAdjPreview?.ready?.length && lastSubsystemMeta?.configured);
+    }
   }
 }
 
@@ -4064,7 +4422,7 @@ function handleHardwareBack() {
   // Already at the plain Item Search screen with nothing open — require a second press within 2s
   // before actually exiting, so a single stray back tap during counting can't kill the app.
   const now = Date.now();
-  if (now - lastBackPressAt < 2000) { window.Capacitor.Plugins.App.exitApp(); return; }
+  if (now - lastBackPressAt < 2000) { window.Capacitor?.Plugins?.App?.exitApp?.(); return; }
   lastBackPressAt = now;
   toast('Press back again to exit');
 }
@@ -4085,21 +4443,13 @@ async function init() {
     $('#btnCreateOpeningStock').classList.add('hidden');
     $('#btnGenerateAdjustment').classList.add('hidden');
     $('#sessionBar').classList.add('hidden');
-    // "All Items" renders every item in the catalog (tens of thousands of rows) with no pagination —
-    // genuinely heavy on a phone's WebView, and the counting workflow never needs it: Item Search's
-    // own SKU/name search already covers finding an item without scanning its barcode. "Counted" is a
-    // desk-review view (web app, this release) rather than something counting itself needs either.
+    // Hide the redundant single-tab bar on phones (Item Search is the only mobile tab — reclaims ~56px).
+    $('#mainTabsBar')?.classList.add('hidden');
     $('button[data-tab="items"]').classList.add('hidden');
     $('button[data-tab="counted"]').classList.add('hidden');
-    // Capacitor's default hardware-back behavior exits the whole app the instant there's no WebView
-    // history to go back through — which is always true here, since this is a single-page app that
-    // never pushes browser history entries. Handling the event ourselves means back instead steps out
-    // of whatever's open one level at a time, and only exits once already at the plain Item Search
-    // screen with nothing open — and even then only on a second press, so one stray tap mid-count
-    // can't silently kill the app.
-    window.Capacitor.Plugins.App.addListener('backButton', handleHardwareBack);
+    window.Capacitor?.Plugins?.App?.addListener?.('backButton', handleHardwareBack);
   }
-  if (typeof initSqlJs === 'undefined' || typeof XLSX === 'undefined') {
+  if (typeof initSqlJs === 'undefined' || (!PHONE_APP && typeof XLSX === 'undefined')) {
     $('#loadingText').innerHTML = '<b class="text-red-600">Could not load the app libraries.</b><br>Check your internet connection and reload the page.';
     $('#loading').querySelector('.animate-spin').remove();
     return;

@@ -12,7 +12,7 @@
 //   the warehouse level (omitting `storages` from the Zoho API payload).
 export const NO_BIN_WAREHOUSES = new Set(['HC WH2 SPEAKER']);
 export function warehouseHasBins(warehouse) {
-  return !NO_BIN_WAREHOUSES.has(String(warehouse || '').trim());
+  return !NO_BIN_WAREHOUSES.has(String(warehouse || '').trim().toUpperCase());
 }
 export const CATEGORY_TO_ZONE = {
   Chandeliers: 'Chandelier',

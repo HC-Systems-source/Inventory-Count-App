@@ -193,22 +193,54 @@ drop trigger if exists bin_counts_touch_updated_at on bin_counts;
 create trigger bin_counts_touch_updated_at before update on bin_counts
   for each row execute function items_touch_updated_at();
 
+-- Secondary indexes for fast phone cold-load, session filtering, triggers & export lookups.
+create index if not exists idx_items_stock_pool on items (stock_pool);
+create index if not exists idx_items_item_ref_lower on items (lower(item_ref)) where item_ref <> '';
+create index if not exists idx_bin_counts_session_id on bin_counts (session_id);
+create index if not exists idx_bin_counts_item_id on bin_counts (item_id);
+create index if not exists idx_bin_counts_export_id on bin_counts (adjustment_export_id) where adjustment_export_id is not null;
+create index if not exists idx_adjustment_exports_session_id on adjustment_exports (session_id);
+
 -- Opening Stock Qty (items.physical_stock) is never set directly by a client — it is the sum of
 -- Verifier counts from Opening Stock session bins that have actually been submitted AND agree with
 -- the Counter. Scoped strictly to `mode = 'opening_stock'` so future Cycle/EOM counts never alter
--- the Opening Stock cutover total.
+-- the Opening Stock cutover total or bump `items_version` (preventing full-catalog re-downloads).
 create or replace function bin_counts_sync_physical_stock() returns trigger
 language plpgsql as $$
+declare
+  v_item_id bigint;
+  v_is_opening boolean;
+  v_old integer;
+  v_new integer;
 begin
-  update items set physical_stock = (
-    select coalesce(sum(bc.verifier_count), 0)
+  if TG_OP = 'INSERT' then
+    select exists(select 1 from count_sessions where id = new.session_id and mode = 'opening_stock') into v_is_opening;
+  elsif TG_OP = 'DELETE' then
+    select exists(select 1 from count_sessions where id = old.session_id and mode = 'opening_stock') into v_is_opening;
+  else
+    select exists(select 1 from count_sessions where id in (new.session_id, old.session_id) and mode = 'opening_stock') into v_is_opening;
+  end if;
+
+  if not v_is_opening then
+    return null;
+  end if;
+
+  v_item_id := coalesce(new.item_id, old.item_id);
+  select coalesce(sum(bc.verifier_count), 0)::integer
+    into v_new
     from bin_counts bc
     join count_sessions cs on cs.id = bc.session_id
-    where bc.item_id = coalesce(new.item_id, old.item_id)
-      and cs.mode = 'opening_stock'
-      and bc.submitted = 1
-      and bc.counter_count = bc.verifier_count
-  ) where id = coalesce(new.item_id, old.item_id);
+   where bc.item_id = v_item_id
+     and cs.mode = 'opening_stock'
+     and bc.submitted = 1
+     and bc.counter_count = bc.verifier_count;
+
+  -- Check BEFORE issuing UPDATE items so Postgres's statement-level items_bump_version trigger
+  -- never fires when physical_stock did not actually change.
+  select physical_stock into v_old from items where id = v_item_id;
+  if v_new is distinct from v_old then
+    update items set physical_stock = v_new where id = v_item_id;
+  end if;
   return null;
 end $$;
 

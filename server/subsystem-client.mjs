@@ -17,6 +17,7 @@ export function createSubsystemClient(env = process.env) {
     }
     const res = await fetch(`${baseUrl}/api/system${path}`, {
       ...opts,
+      signal: opts.signal || AbortSignal.timeout(opts.timeoutMs || 90000),
       headers: {
         'x-subsystem-secret': secret,
         ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
