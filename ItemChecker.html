@@ -62,11 +62,11 @@
       </div>
     </div>
 
-    <!-- Sync status / role+warehouse pill: moved below the title row on phone (its own line, out of
-         the way of Sign out up top); stays inline right after the title on desktop. -->
-    <div class="order-3 flex w-full items-center gap-2 sm:order-1 sm:w-auto">
-      <span id="syncPill" class="hidden rounded-full px-2.5 py-0.5 text-xs font-medium"></span>
-      <span id="roleWarehousePill" class="hidden rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-medium"></span>
+    <!-- Sync status / role+warehouse / active cycle session pills -->
+    <div class="order-3 flex w-full flex-wrap items-center gap-1.5 sm:order-1 sm:w-auto">
+      <span id="syncPill" class="hidden shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium"></span>
+      <span id="roleWarehousePill" class="hidden shrink-0 rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-medium"></span>
+      <span id="phoneSessionPill" class="hidden rounded-full bg-amber-300 px-2.5 py-0.5 text-xs font-semibold text-slate-900"></span>
     </div>
 
     <!-- Pushed to the far right of its line via ml-auto — same line as the title on phone (Sign out
@@ -207,7 +207,7 @@
           <!-- The item's home/default bin isn't shown here — each Bin Counts entry below has its own
                Bin Location, which is what counting actually uses. -->
           <div>
-            <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Opening Stock Qty</div>
+            <div id="scPhysLabel" class="text-xs font-semibold uppercase tracking-wide text-slate-500">Opening Stock Qty</div>
             <div id="scPhys" class="num mt-0.5 text-slate-800"></div>
           </div>
           <div id="scNotesBox" class="hidden">
@@ -1278,10 +1278,16 @@ async function fetchSessions() {
 function updatePhonePill() {
   if (!PHONE_APP || !LOCKED_WAREHOUSE) return;
   const pill = $('#roleWarehousePill');
-  const s = currentSessionObj();
-  const modeSuffix = s && s.mode !== 'opening_stock' ? ` · ${modeLabel(s.mode)}: ${s.name}` : '';
-  pill.textContent = `${ROLE === 'verifier' ? 'Verifier' : 'Counter'} · ${USER_NAME} · ${LOCKED_WAREHOUSE}${modeSuffix}`;
+  pill.textContent = `${ROLE === 'verifier' ? 'Verifier' : 'Counter'} · ${USER_NAME} · ${LOCKED_WAREHOUSE}`;
   pill.classList.remove('hidden');
+  const sessPill = $('#phoneSessionPill');
+  const s = currentSessionObj();
+  if (s && s.mode !== 'opening_stock') {
+    sessPill.textContent = s.name || modeLabel(s.mode);
+    sessPill.classList.remove('hidden');
+  } else {
+    sessPill.classList.add('hidden');
+  }
 }
 function renderSessionUI() {
   updatePhonePill();
@@ -1586,7 +1592,7 @@ function setSyncPill(kind) {
     offline: ['bg-red-100 text-red-800', 'Offline · not saving', 'Cannot reach the online database. Check the internet connection.'],
   }[kind];
   const pill = $('#syncPill');
-  pill.className = `rounded-full px-3 py-1 text-xs font-medium ${look[0]}`;
+  pill.className = `shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ${look[0]}`;
   pill.textContent = look[1];
   pill.title = look[2];
 }
@@ -2759,6 +2765,8 @@ function renderSearchCard(r, setFocus = true) {
   $('#scCategory').textContent = r.category || ((effWh === 'HC WH3 BAESA' || !effWh) ? 'Not set — showing every bin' : '—');
   currentItemBins = binsForItem(effWh, r.category);
   currentItemKnownBins = knownBinsForWarehouse(effWh);
+  const curSess = currentSessionObj();
+  $('#scPhysLabel').textContent = (curSess && curSess.mode !== 'opening_stock') ? 'Counted Qty (Cycle Count)' : 'Opening Stock Qty';
   $('#scPhys').textContent = fmt(r.physical_stock);
   $('#scNotesBox').classList.toggle('hidden', !r.notes);
   $('#scNotes').textContent = r.notes || '';
