@@ -119,6 +119,13 @@ export function createZohoClient(env = process.env) {
     return list.find((i) => String(i.sku || '').trim().toLowerCase() === s.toLowerCase()) || null;
   }
 
+  async function enableBinTracking(zohoItemId) {
+    return call(`/inventory/v1/items/${zohoItemId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ is_storage_location_enabled: true }),
+    });
+  }
+
   async function pushOpeningStock(zohoItemId, locOrLocations) {
     const list = Array.isArray(locOrLocations) ? locOrLocations : [locOrLocations];
     const locations = list.map(({ locationId, initialStock, rate, storages }) => {
@@ -133,6 +140,6 @@ export function createZohoClient(env = process.env) {
 
   return {
     call, resolveLocationId, resolveStorageId, resolveZoneId, createStorageLocation,
-    resolveOrCreateStorage, findItemBySku, pushOpeningStock,
+    resolveOrCreateStorage, findItemBySku, enableBinTracking, pushOpeningStock,
   };
 }

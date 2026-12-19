@@ -448,18 +448,29 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
           if (hasBins) {
             // Combine multiple submitted rows in the same bin so Zoho never receives duplicate storage_ids.
             const binTotals = new Map();
+            let missingBinQty = 0;
             for (const b of whBins) {
               const name = String(b.bin_location || '').trim();
-              if (!name) continue;
+              const q = Number(b.verifier_count || 0);
+              if (!name) {
+                if (q > 0) missingBinQty += q;
+                continue;
+              }
               const k = name.toLowerCase();
               const prev = binTotals.get(k);
-              if (prev) prev.qty += Number(b.verifier_count || 0);
-              else binTotals.set(k, { name, qty: Number(b.verifier_count || 0) });
+              if (prev) prev.qty += q;
+              else binTotals.set(k, { name, qty: q });
+            }
+            if (missingBinQty > 0) {
+              throw new Error(`Missing bin location in ${wh} (qty ${missingBinQty}) — assign a bin before pushing.`);
             }
             const whNewBins = [];
             for (const { name, qty } of binTotals.values()) {
               const zoneName = zoneForBin(wh, item.category, name);
               const r = await zoho.resolveOrCreateStorage(locationId, zoneName, name, commit);
+              if (r.noZone) {
+                throw new Error(`Zone "${r.zoneName}" not found in Zoho for new bin "${name}" (${wh}).`);
+              }
               if (r.storageId) storages.push({ storage_id: r.storageId, in_quantity: String(qty) });
               if (r.created) whNewBins.push({ bin: name, zone: r.zoneName, warehouse: wh });
             }
@@ -477,13 +488,20 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
           continue;
         }
 
+        const needsEnableBinTracking = !zItem.is_storage_location_enabled;
         const pushedTotal = locationPayloads.reduce((sum, l) => sum + l.initialStock, 0);
-        if (commit) await zoho.pushOpeningStock(zItem.item_id, locationPayloads);
+        if (commit) {
+          if (needsEnableBinTracking) {
+            await zoho.enableBinTracking(zItem.item_id);
+          }
+          await zoho.pushOpeningStock(zItem.item_id, locationPayloads);
+        }
         result.synced.push({
           ...tag,
           qty: pushedTotal,
           warehouses: locationPayloads.map((l) => ({ warehouse: l.warehouse, qty: l.initialStock })),
           placeholderRate: zohoRate <= 0,
+          binTrackingAutoEnabled: needsEnableBinTracking,
           newBins: allNewBins,
         });
       } catch (ex) {

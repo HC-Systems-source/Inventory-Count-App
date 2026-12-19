@@ -3593,7 +3593,7 @@ function renderOpeningStockResult(result) {
   $('#osSummary').textContent = parts.join(' · ');
 
   const body = [
-    openingStockSection(result.committed ? 'Pushed' : 'Ready to push', result.synced, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — qty ${fmt(r.qty)}${r.placeholderRate ? ' <span class="text-amber-600">(no Purchase Price in Zoho — used placeholder rate 1.00)</span>' : ''}${r.newBins?.length ? `<br><span class="text-amber-600">${result.committed ? 'Created' : 'Will create'} ${r.newBins.length} new bin${r.newBins.length === 1 ? '' : 's'} in Zoho: ${r.newBins.map((n) => `${esc(n.bin)} (${esc(n.zone)} zone)`).join(', ')}</span>` : ''}</li>`),
+    openingStockSection(result.committed ? 'Pushed' : 'Ready to push', result.synced, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — qty ${fmt(r.qty)}${r.placeholderRate ? ' <span class="text-amber-600">(no Purchase Price in Zoho — used placeholder rate 1.00)</span>' : ''}${r.binTrackingAutoEnabled ? `<br><span class="text-teal-700">${result.committed ? 'Enabled Bin Tracking in Zoho' : 'Will auto-enable Bin Tracking in Zoho'}</span>` : ''}${r.newBins?.length ? `<br><span class="text-amber-600">${result.committed ? 'Created' : 'Will create'} ${r.newBins.length} new bin${r.newBins.length === 1 ? '' : 's'} in Zoho: ${r.newBins.map((n) => `${esc(n.bin)} (${esc(n.zone)} zone)`).join(', ')}</span>` : ''}</li>`),
     openingStockSection('Mismatched — excluded', result.mismatched, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${r.bins.map((b) => `${esc(b.bin_location)}: Counter ${b.counter_count ?? '—'} / Verifier ${b.verifier_count ?? '—'}`).join(', ')}</li>`),
     openingStockSection('Manual items — excluded, review before handling in Zoho', result.manual, (r) => {
       // Never auto-pushed — whoever typed this in read the SKU/name off a box, not off Zoho itself,
@@ -3664,7 +3664,9 @@ async function pushOpeningStockToZoho() {
 $('#osPushBtn').addEventListener('click', () => {
   const n = lastOpeningStockPreview?.synced.length ?? 0;
   const newBinCount = lastOpeningStockPreview?.synced.reduce((sum, r) => sum + (r.newBins?.length || 0), 0) ?? 0;
+  const enableBinCount = lastOpeningStockPreview?.synced.filter((r) => r.binTrackingAutoEnabled).length ?? 0;
   const text = `This will write Opening Stock to Zoho for ${n} item${n === 1 ? '' : 's'}.`
+    + (enableBinCount ? ` It will also auto-enable Bin Tracking in Zoho for ${enableBinCount} item${enableBinCount === 1 ? '' : 's'}.` : '')
     + (newBinCount ? ` It will also create ${newBinCount} new bin location${newBinCount === 1 ? '' : 's'} in Zoho that don't exist yet.` : '')
     + ' This writes to the real Zoho org directly and cannot be undone automatically.';
   confirmBox('Push to Zoho?', text, 'Push to Zoho', pushOpeningStockToZoho);
