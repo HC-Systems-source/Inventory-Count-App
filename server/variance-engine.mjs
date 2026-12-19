@@ -113,28 +113,21 @@ export function computeSessionVariance({
       continue;
     }
 
-    // Group unposted submitted rows by bin (for bin-tracked warehouses) or warehouse-level (for Speaker)
+    // Group unposted submitted rows by bin (for bin-tracked warehouses) or warehouse-level (for Speaker).
+    // "Reserved for SO" is informational metadata only and is never subtracted from counted stock.
     const grouped = new Map();
     for (const b of unposted) {
       const binName = hasBins ? norm(b.bin_location) : '';
       const gk = normKey(binName);
       const rawCount = Number(b.verifier_count) || 0;
-      const forRelease = b.commitment_type === 'for_release'
-        ? Math.min(rawCount, Math.max(0, Number(b.commitment_qty) || 0))
-        : 0;
-      const netCount = rawCount - forRelease;
       const cur = grouped.get(gk) || {
         bin_location: binName,
         counted_qty: 0,
-        for_release_qty: 0,
-        net_counted_qty: 0,
         bin_count_ids: [],
         counter_names: new Set(),
         verifier_names: new Set(),
       };
       cur.counted_qty += rawCount;
-      cur.for_release_qty += forRelease;
-      cur.net_counted_qty += netCount;
       cur.bin_count_ids.push(b.id);
       if (b.counter_name) cur.counter_names.add(b.counter_name);
       if (b.verifier_name) cur.verifier_names.add(b.verifier_name);
@@ -173,7 +166,7 @@ export function computeSessionVariance({
       const hasDrift = baselineQty !== null && baselineQty !== liveQty;
 
       const systemQty = liveQty;
-      const delta = g.net_counted_qty - systemQty;
+      const delta = g.counted_qty - systemQty;
 
       const line = {
         item_id: item.id,
@@ -186,8 +179,7 @@ export function computeSessionVariance({
         baseline_qty: baselineQty,
         system_qty: systemQty,
         counted_qty: g.counted_qty,
-        for_release_qty: g.for_release_qty,
-        net_counted_qty: g.net_counted_qty,
+        net_counted_qty: g.counted_qty,
         delta,
         unit_cost: Number(live.unit_cost || 0),
         missing_cost: delta > 0 && Number(live.unit_cost || 0) <= 0,

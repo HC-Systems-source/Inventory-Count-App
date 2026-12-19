@@ -817,7 +817,7 @@ async function buildSessionVarianceContext(sessionId, { includeDrifted = false }
       with other_bins as (
         select cs.id as session_id, cs.warehouse_scope as warehouse, cs.name as session_name,
                i.id as item_id, i.sku, lower(trim(bc.bin_location)) as lbin,
-               sum(bc.verifier_count - case when bc.commitment_type = 'for_release' then least(bc.verifier_count, coalesce(bc.commitment_qty, 0)) else 0 end)::int as counted_qty
+               sum(bc.verifier_count)::int as counted_qty
         from bin_counts bc
         join items i on i.id = bc.item_id
         join count_sessions cs on cs.id = bc.session_id

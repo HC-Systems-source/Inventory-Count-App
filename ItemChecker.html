@@ -1041,11 +1041,6 @@ FROM bin_counts bc
 JOIN items i ON i.id = bc.item_id
 WHERE bc.commitment_type = 'reserved'
 ORDER BY i.item_name, bc.bin_location;`],
-  ['For Release', `SELECT i.item_name, i.sku, bc.bin_location, bc.verifier_count AS counted_qty, bc.commitment_qty AS held_back_qty, bc.commitment_ref AS ref, bc.commitment_notes AS notes
-FROM bin_counts bc
-JOIN items i ON i.id = bc.item_id
-WHERE bc.commitment_type = 'for_release'
-ORDER BY i.item_name, bc.bin_location;`],
   ['Schema', `SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%';`],
 ];
 
@@ -1796,7 +1791,7 @@ function binBreakdownHtml(itemId, physicalStock) {
               ? '<span class="rounded-full px-2 py-0.5 text-xs font-semibold ring-1 bg-teal-100 text-teal-700 ring-teal-200">Submitted</span>'
               : '<span class="rounded-full px-2 py-0.5 text-xs font-semibold ring-1 bg-slate-100 text-slate-600 ring-slate-200">Not submitted</span>')}</td>
           <td class="px-4 py-1.5 text-slate-700">${e.commitment_type && e.commitment_type !== 'none'
-            ? `${e.commitment_type === 'reserved' ? 'Reserved' : 'For Release'}${e.commitment_qty !== null ? ` · ${fmt(e.commitment_qty)}` : ''}${e.commitment_ref ? ` · ${esc(e.commitment_ref)}` : ''}`
+            ? `Reserved${e.commitment_qty !== null ? ` · ${fmt(e.commitment_qty)}` : ''}${e.commitment_ref ? ` · ${esc(e.commitment_ref)}` : ''}`
             : '—'}</td>
           <td class="px-4 py-1.5 num text-slate-700">${countCell(e.counter_count, e.counter_name)}</td>
           <td class="px-4 py-1.5 num text-slate-700">${countCell(e.verifier_count, e.verifier_name)}</td>
@@ -2511,7 +2506,6 @@ function binEntryHtml(entry) {
             class="w-full rounded-lg border px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-teal-500 ${verifierEditable ? 'border-slate-300 bg-white focus:border-teal-500' : 'border-slate-200 bg-slate-100 text-slate-400'}">
             <option value="none" ${entry.commitment_type === 'none' ? 'selected' : ''}>None</option>
             <option value="reserved" ${entry.commitment_type === 'reserved' ? 'selected' : ''}>Reserved for SO</option>
-            <option value="for_release" ${entry.commitment_type === 'for_release' ? 'selected' : ''}>For Release (paid, awaiting pickup)</option>
           </select>
           <div class="grid grid-cols-2 gap-2">
             <input data-be-col="commitment_qty" data-be-id="${entry.id}" type="number" inputmode="numeric" min="0" step="1" ${verifierEditable ? '' : 'disabled'}
@@ -3195,25 +3189,12 @@ const ZOHO_OB_HEADERS = ['Item Name', 'SKU', 'Opening Stock', 'Opening Stock Val
   'Track Batches', 'Enable Bin Tracking', 'Location Name', 'Batch Reference#', 'Manufacturer Batch#',
   'Manufactured Date', 'Expiry Date', 'Quantity In', 'Bin Name', 'Bin Quantity', 'Serial Numbers'];
 function zohoOpeningBalanceRows() {
-  const rows = query(`SELECT i.item_name, i.sku, COALESCE(NULLIF(bc.warehouse, ''), i.warehouse) AS warehouse, i.physical_stock, bc.bin_location, bc.verifier_count, bc.commitment_type, bc.commitment_qty
+  // "Reserved for SO" stock still counts as Opening Stock unchanged, since the SO itself gets
+  // re-raised against it.
+  return query(`SELECT i.item_name, i.sku, COALESCE(NULLIF(bc.warehouse, ''), i.warehouse) AS warehouse, i.physical_stock, bc.bin_location, bc.verifier_count, bc.commitment_type, bc.commitment_qty
                 FROM bin_counts bc JOIN items i ON i.id = bc.item_id
                 WHERE bc.submitted = 1
                 ORDER BY i.item_name COLLATE NOCASE, i.sku, bc.bin_location`);
-  // "For Release" stock (paid for, no SO left to re-raise) is held back from Opening Stock and
-  // surfaced separately via the "For Release" report instead — a row fully held back is dropped
-  // entirely. "Reserved for SO" stock still counts as Opening Stock unchanged, since the SO itself
-  // gets re-raised against it.
-  const out = [];
-  for (const r of rows) {
-    if (r.commitment_type === 'for_release') {
-      const held = r.commitment_qty || 0;
-      if (held >= r.verifier_count) continue;
-      out.push({ ...r, verifier_count: r.verifier_count - held });
-    } else {
-      out.push(r);
-    }
-  }
-  return out;
 }
 function exportZohoOpeningBalance() {
   const rows = zohoOpeningBalanceRows();
@@ -3570,7 +3551,7 @@ function renderAdjustmentPreview(data) {
         <td class="px-2 py-1.5">${esc(r.item_name)}<div class="font-mono text-[11px] text-slate-500">${esc(r.sku)}</div></td>
         <td class="px-2 py-1.5 text-xs">${data.has_bins ? esc(r.bin_location || '—') : '<span class="text-slate-400">Warehouse-level</span>'}</td>
         <td class="px-2 py-1.5 text-right num">${fmt(r.system_qty)}</td>
-        <td class="px-2 py-1.5 text-right num">${fmt(r.net_counted_qty)}${r.for_release_qty ? `<div class="text-[10px] text-slate-400">-${fmt(r.for_release_qty)} rel</div>` : ''}</td>
+        <td class="px-2 py-1.5 text-right num">${fmt(r.counted_qty)}</td>
         <td class="px-2 py-1.5 text-right num ${deltaClass}">${r.delta > 0 ? '+' : ''}${fmt(r.delta)}</td>
         <td class="px-2 py-1.5">${flags.join(' ')}</td>
       </tr>`;
@@ -3580,7 +3561,7 @@ function renderAdjustmentPreview(data) {
       <div class="overflow-x-auto rounded-lg border border-slate-200">
         <table class="min-w-full text-xs">
           <thead class="bg-slate-50 text-left uppercase tracking-wide text-slate-500">
-            <tr><th class="px-2 py-1.5">Item / SKU</th><th class="px-2 py-1.5">Bin</th><th class="px-2 py-1.5 text-right">Zoho SOH</th><th class="px-2 py-1.5 text-right">Net Counted</th><th class="px-2 py-1.5 text-right">Delta</th><th class="px-2 py-1.5">Flags</th></tr>
+            <tr><th class="px-2 py-1.5">Item / SKU</th><th class="px-2 py-1.5">Bin</th><th class="px-2 py-1.5 text-right">Zoho SOH</th><th class="px-2 py-1.5 text-right">Counted</th><th class="px-2 py-1.5 text-right">Delta</th><th class="px-2 py-1.5">Flags</th></tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
         </table>
