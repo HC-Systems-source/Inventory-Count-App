@@ -384,7 +384,7 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
     const { rows } = await pool.query(`
       select i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
              i.zoho_check_status, i.zoho_check_name,
-             json_agg(json_build_object('bin_location', bc.bin_location, 'counter_count', bc.counter_count, 'verifier_count', bc.verifier_count)) as bins
+             json_agg(json_build_object('warehouse', bc.warehouse, 'bin_location', bc.bin_location, 'counter_count', bc.counter_count, 'verifier_count', bc.verifier_count) order by bc.id) as bins
       from items i
       join bin_counts bc on bc.item_id = i.id and bc.submitted = 1
       join count_sessions cs on cs.id = bc.session_id and cs.mode = 'opening_stock'
@@ -401,12 +401,6 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
       const tag = { sku: item.sku, item_name: item.item_name };
       if (item.source === 'manual') {
         const manualTag = { ...tag, id: item.id };
-        // Never pushed automatically — a manually-typed SKU/name was read off a box by whoever found
-        // it, not confirmed against Zoho, so it needs a human to actually reconcile it there first.
-        // Checked against Zoho once and cached (zoho_check_status) rather than on every preview load
-        // — with many manual items, re-checking all of them live on every open would both be slow and
-        // risk Zoho's own API rate limit for no benefit, since the answer for an unchanged SKU never
-        // changes. /api/sync clears the cache when a manual item's sku is actually edited.
         if (item.zoho_check_status) {
           result.manual.push({
             ...manualTag,
@@ -429,33 +423,69 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
         const zItem = await zoho.findItemBySku(item.sku);
         if (!zItem) { result.skipped.push({ ...tag, reason: 'SKU not found in Zoho.' }); continue; }
 
-        const locationId = await zoho.resolveLocationId(item.warehouse);
-        if (!locationId) { result.skipped.push({ ...tag, reason: `Warehouse "${item.warehouse}" not found in Zoho.` }); continue; }
-
-        const hasBins = warehouseHasBins(item.warehouse);
-        const storages = [];
-        const newBins = [];
-        if (hasBins) {
-          for (const b of item.bins) {
-            const zoneName = zoneForBin(item.warehouse, item.category, b.bin_location);
-            const r = await zoho.resolveOrCreateStorage(locationId, zoneName, b.bin_location, commit);
-            if (r.storageId) storages.push({ storage_id: r.storageId, in_quantity: String(b.verifier_count) });
-            if (r.created) newBins.push({ bin: b.bin_location, zone: r.zoneName });
-            // r.noZone (no matching zone at all in Zoho) silently drops this one bin's quantity, same
-            // as before — genuinely unresolvable, since there's nowhere to even create it.
-          }
-          // Only truly dead when nothing resolved AND nothing could even be created (newBins stays
-          // empty only when every bin's zone itself doesn't exist in Zoho — see resolveOrCreateStorage).
-          if (!storages.length && !newBins.length) { result.skipped.push({ ...tag, reason: 'No resolvable bins in Zoho.' }); continue; }
+        // Group Opening Stock rows by each row's warehouse (falling back to item.warehouse) so
+        // an item physically stocked across Baesa, Banawe, and/or binless Speaker pushes every
+        // warehouse cleanly in one multi-location Zoho payload, and duplicate bin rows sum cleanly.
+        const byWh = new Map();
+        for (const b of item.bins) {
+          const wh = String(b.warehouse || item.warehouse || '').trim();
+          if (!byWh.has(wh)) byWh.set(wh, []);
+          byWh.get(wh).push(b);
         }
 
-        // Same placeholder-rate workaround as zoho-sync.mjs (TEMPORARY, see there) — Zoho rejects
-        // the write outright when the item has no Purchase Price on file.
         const zohoRate = Number(zItem.purchase_rate) || 0;
         const rate = zohoRate > 0 ? zohoRate : 1;
+        const locationPayloads = [];
+        const allNewBins = [];
+        const missingWhs = [];
 
-        if (commit) await zoho.pushOpeningStock(zItem.item_id, { locationId, initialStock: item.physical_stock, rate, storages });
-        result.synced.push({ ...tag, qty: item.physical_stock, placeholderRate: zohoRate <= 0, newBins });
+        for (const [wh, whBins] of byWh.entries()) {
+          const locationId = await zoho.resolveLocationId(wh);
+          if (!locationId) { missingWhs.push(wh || '(blank)'); continue; }
+          const hasBins = warehouseHasBins(wh);
+          const whTotal = whBins.reduce((sum, b) => sum + Number(b.verifier_count || 0), 0);
+          const storages = [];
+          if (hasBins) {
+            // Combine multiple submitted rows in the same bin so Zoho never receives duplicate storage_ids.
+            const binTotals = new Map();
+            for (const b of whBins) {
+              const name = String(b.bin_location || '').trim();
+              if (!name) continue;
+              const k = name.toLowerCase();
+              const prev = binTotals.get(k);
+              if (prev) prev.qty += Number(b.verifier_count || 0);
+              else binTotals.set(k, { name, qty: Number(b.verifier_count || 0) });
+            }
+            const whNewBins = [];
+            for (const { name, qty } of binTotals.values()) {
+              const zoneName = zoneForBin(wh, item.category, name);
+              const r = await zoho.resolveOrCreateStorage(locationId, zoneName, name, commit);
+              if (r.storageId) storages.push({ storage_id: r.storageId, in_quantity: String(qty) });
+              if (r.created) whNewBins.push({ bin: name, zone: r.zoneName, warehouse: wh });
+            }
+            if (!storages.length && !whNewBins.length) continue;
+            allNewBins.push(...whNewBins);
+          }
+          locationPayloads.push({ locationId, warehouse: wh, initialStock: whTotal, rate, storages });
+        }
+
+        if (!locationPayloads.length) {
+          const reason = missingWhs.length
+            ? `Warehouse "${missingWhs.join(', ')}" not found in Zoho.`
+            : 'No resolvable bins in Zoho.';
+          result.skipped.push({ ...tag, reason });
+          continue;
+        }
+
+        const pushedTotal = locationPayloads.reduce((sum, l) => sum + l.initialStock, 0);
+        if (commit) await zoho.pushOpeningStock(zItem.item_id, locationPayloads);
+        result.synced.push({
+          ...tag,
+          qty: pushedTotal,
+          warehouses: locationPayloads.map((l) => ({ warehouse: l.warehouse, qty: l.initialStock })),
+          placeholderRate: zohoRate <= 0,
+          newBins: allNewBins,
+        });
       } catch (ex) {
         result.failed.push({ ...tag, error: ex.message });
       }

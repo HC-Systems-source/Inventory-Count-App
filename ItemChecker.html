@@ -945,15 +945,19 @@ const BIN_ZONES = {
   "Table Lamp": ["TL-ALE01-PLBN01", "TL-ALE01-PLBN02", "TL-ALE01-PLBN03", "TL-ALE01-PLBN04", "TL-ALE01-PLBN05", "TL-ALE01-PLBN06", "TL-ALE01-PLBN07", "TL-ALE01-PLBN08", "TL-ALE01-PLBN09", "TL-ALE01-PLBN10", "TL-ALE02-PLBN01", "TL-ALE02-PLBN02", "TL-ALE02-PLBN03", "TL-ALE02-PLBN04", "TL-ALE02-PLBN05", "TL-ALE02-PLBN06", "TL-ALE02-PLBN07", "TL-ALE02-PLBN08", "TL-ALE02-PLBN09"],
   "Floor Lamp": ["FL-ALE01-PLBN01", "FL-ALE01-PLBN02", "FL-ALE01-PLBN03", "FL-ALE01-PLBN04", "FL-ALE01-PLBN05", "FL-ALE01-PLBN06", "FL-ALE01-PLBN07", "FL-ALE02-PLBN01", "FL-ALE02-PLBN02", "FL-ALE02-PLBN03", "FL-ALE02-PLBN04", "FL-ALE02-PLBN05", "FL-ALE02-PLBN06", "FL-ALE02-PLBN07", "FL-ALE02-PLBN08"],
   "Ceiling Light": ["CL-ALE01-PLBN01", "CL-ALE01-PLBN02", "CL-ALE01-PLBN03", "CL-ALE01-PLBN04", "CL-ALE01-PLBN05", "CL-ALE01-PLBN06", "CL-ALE02-PLBN01", "CL-ALE02-PLBN02", "CL-ALE02-PLBN03", "CL-ALE02-PLBN04", "CL-ALE02-PLBN05", "CL-ALE02-PLBN06"],
+  "Damage Zone": ["Default1"],
+  "MIrrors": ["Mirrors1"],
+  "Replacement Zone": ["Replacement1"],
+  "Furniture Republic": ["FR-ALE01-PL-BN01", "FR-ALE01-PL-BN02", "FR-ALE01-PL-BN03", "FR-ALE01-PL-BN04", "FR-ALE01-PL-BN05"],
 };
-// Always offered regardless of category — the warehouse's own catch-all zones in Zoho, for stock
-// that hasn't been shelved into its proper category zone yet (just received, awaiting packing, or
-// not otherwise sorted).
-const DEFAULT_BINS = ['Receiving Zone', 'Package Zone', 'Default Zone'];
+// Exact live bin names in Zoho Org 945405575 for the 3 built-in catch-all zones
+// (Default Zone -> Default Area, Receiving Zone -> Receiving Area, Package Zone -> Package Area).
+const DEFAULT_BINS = ['Default Area', 'Receiving Area', 'Package Area'];
+const BAESA_EXTRA_CATCHALL = ['Default1', 'Replacement1'];
 const BAESA_BINS = [...DEFAULT_BINS, ...Object.values(BIN_ZONES).flat()];
 // HC WH1 BANAWE — Room 503 layout in Zoho: Row (RW) 1-5 × Rack (RK) 1-9 × Shelf (SF) 1-4 = 180 bins,
 // plus single-bin zones Showroom Display (bin: "Showroom1"), Damage Zone (bin: "Damage Zone"), and
-// the 3 built-in catch-all zones.
+// the 3 built-in catch-all zones (185 bins total, verified 1:1 against live Zoho).
 const BANAWE_ROOM_503_BINS = [];
 for (let rw = 1; rw <= 5; rw++) {
   for (let rk = 1; rk <= 9; rk++) {
@@ -976,6 +980,7 @@ const CATEGORY_TO_ZONE = {
   'Table Lamps': 'Table Lamp',
   'Outdoor Table Lamps': 'Table Lamp',
   'Rechargeable Table Lamps': 'Table Lamp',
+  'Mirrors': 'MIrrors',
 };
 function effectiveWarehouseForItem(itemWarehouse) {
   if (PHONE_APP && LOCKED_WAREHOUSE) return LOCKED_WAREHOUSE;
@@ -997,8 +1002,8 @@ function binsForItem(warehouse, category) {
   if (!warehouseHasBins(wh)) return [];
   if (wh === 'HC WH1 BANAWE') return BANAWE_BINS;
   const zone = CATEGORY_TO_ZONE[String(category || '').trim()];
-  if (wh === 'HC WH3 BAESA') return zone ? [...DEFAULT_BINS, ...BIN_ZONES[zone]] : BAESA_BINS;
-  return zone ? [...DEFAULT_BINS, ...BIN_ZONES[zone]] : ALL_BINS;
+  if (wh === 'HC WH3 BAESA') return zone ? [...DEFAULT_BINS, ...BAESA_EXTRA_CATCHALL, ...BIN_ZONES[zone]] : BAESA_BINS;
+  return zone ? [...DEFAULT_BINS, ...BAESA_EXTRA_CATCHALL, ...BIN_ZONES[zone]] : ALL_BINS;
 }
 // Grouped by zone so the Add/Edit Item form's Category picker visually matches how the Bin
 // Location suggestions below it get filtered — picking a category is what fixes a wrong-zone bin.

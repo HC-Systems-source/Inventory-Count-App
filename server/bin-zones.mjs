@@ -28,6 +28,7 @@ export const CATEGORY_TO_ZONE = {
   'Table Lamps': 'Table Lamp',
   'Outdoor Table Lamps': 'Table Lamp',
   'Rechargeable Table Lamps': 'Table Lamp',
+  'Mirrors': 'MIrrors',
 };
 export const DEFAULT_ZONE = 'Default Zone';
 
@@ -42,12 +43,21 @@ export function zoneForCategory(category) {
 // "Chandelier" would fail with noZone and silently drop its quantity.
 export function zoneForBin(warehouse, category, binName) {
   const wh = String(warehouse || '').trim();
+  const bin = String(binName || '').trim();
+  if (/^receiving/i.test(bin)) return 'Receiving Zone';
+  if (/^package/i.test(bin)) return 'Package Zone';
+  if (/^default area$/i.test(bin)) return DEFAULT_ZONE;
   if (wh === 'HC WH1 BANAWE') {
-    const bin = String(binName || '').trim();
     if (/^RW\d+RK\d+SF\d+$/i.test(bin)) return 'Room 503';
     if (/^showroom/i.test(bin)) return 'Showroom Display';
     if (/^damage/i.test(bin)) return 'Damage Zone';
     return DEFAULT_ZONE;
+  }
+  if (wh === 'HC WH3 BAESA') {
+    if (/^default1$/i.test(bin)) return 'Damage Zone';
+    if (/^mirrors/i.test(bin)) return 'MIrrors';
+    if (/^replacement/i.test(bin)) return 'Replacement Zone';
+    if (/^FR-ALE/i.test(bin)) return 'Furniture Republic';
   }
   return zoneForCategory(category);
 }

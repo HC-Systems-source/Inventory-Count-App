@@ -57,13 +57,13 @@ export function createZohoClient(env = process.env) {
       while (hasMore) {
         const { storage_locations, page_context } = await call(
           `/inventory/v1/storagelocations?location_id=${locationId}&per_page=200&page=${page}`);
-        for (const s of storage_locations) map.set(s.name, s.storage_id);
+        for (const s of storage_locations) map.set(String(s.name || '').trim().toLowerCase(), s.storage_id);
         hasMore = page_context.has_more_page;
         page += 1;
       }
       storageCacheByLocation.set(locationId, map);
     }
-    return storageCacheByLocation.get(locationId).get(binName);
+    return storageCacheByLocation.get(locationId).get(String(binName || '').trim().toLowerCase());
   }
 
   async function resolveZoneId(locationId, zoneName) {
@@ -89,7 +89,7 @@ export function createZohoClient(env = process.env) {
     // same run, resolves straight from cache instead of trying to create a duplicate.
     if (storageId) {
       if (!storageCacheByLocation.has(locationId)) storageCacheByLocation.set(locationId, new Map());
-      storageCacheByLocation.get(locationId).set(name, storageId);
+      storageCacheByLocation.get(locationId).set(String(name || '').trim().toLowerCase(), storageId);
     }
     return storageId;
   }
@@ -119,10 +119,14 @@ export function createZohoClient(env = process.env) {
     return list.find((i) => String(i.sku || '').trim().toLowerCase() === s.toLowerCase()) || null;
   }
 
-  async function pushOpeningStock(zohoItemId, { locationId, initialStock, rate, storages }) {
-    const loc = { location_id: locationId, initial_stock: String(initialStock), initial_stock_rate: String(rate) };
-    if (storages && storages.length) loc.storages = storages;
-    const body = { locations: [loc] };
+  async function pushOpeningStock(zohoItemId, locOrLocations) {
+    const list = Array.isArray(locOrLocations) ? locOrLocations : [locOrLocations];
+    const locations = list.map(({ locationId, initialStock, rate, storages }) => {
+      const loc = { location_id: locationId, initial_stock: String(initialStock), initial_stock_rate: String(rate) };
+      if (storages && storages.length) loc.storages = storages;
+      return loc;
+    });
+    const body = { locations };
     const result = await call(`/inventory/v1/variants/${zohoItemId}/openingstock`, { method: 'PUT', body: JSON.stringify(body) });
     return { body, result };
   }
