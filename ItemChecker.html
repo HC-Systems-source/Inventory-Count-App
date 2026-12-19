@@ -106,7 +106,7 @@
       <button id="btnCaptureBaseline" type="button" class="hidden rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">Snapshot Stock</button>
       <button id="btnSessionFreeze" type="button" class="hidden rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100">Freeze</button>
       <button id="btnSessionClose" type="button" class="hidden rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50">Close Session</button>
-      <button id="btnNewSession" type="button" class="rounded-lg bg-teal-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800">+ New Cycle / EOM Session</button>
+      <button id="btnNewSession" type="button" class="rounded-lg bg-teal-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800">+ New Cycle Count</button>
     </div>
   </div>
 
@@ -611,24 +611,17 @@
   </div>
 </div>
 
-<!-- New Cycle Count / End-of-Month Count Session modal (Option 2: 1 active open session per warehouse) -->
+<!-- New Cycle Count Session modal (Option 2: 1 active open session per warehouse) -->
 <div id="newSessionModal" class="modal-bg fixed inset-0 z-40 hidden items-center justify-center p-4">
   <form id="newSessionForm" class="w-full max-w-md rounded-xl bg-white shadow-xl" novalidate>
     <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-      <h2 class="text-lg font-semibold">New Cycle / End-of-Month Session</h2>
+      <h2 class="text-lg font-semibold">New Cycle Count Session</h2>
       <button type="button" data-close aria-label="Close" class="-mr-2 rounded-lg px-2 text-2xl leading-none text-slate-400 hover:bg-slate-100">×</button>
     </div>
     <div class="space-y-3 px-5 py-4 text-sm">
       <p class="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
-        Does not affect the Opening Stock cutover session. Each warehouse can have 1 active Cycle/EOM session at a time — phones logged into that warehouse automatically switch into it.
+        Does not affect the Opening Stock cutover session. Each warehouse can have 1 active Cycle Count session at a time — phones logged into that warehouse automatically switch into it.
       </p>
-      <label class="block">
-        <span class="font-medium">Count Mode <span class="text-red-500">*</span></span>
-        <select name="mode" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
-          <option value="cycle_count">Cycle Count (spot / zone count — counted items only)</option>
-          <option value="eom_count">End-of-Month Count (full count + uncounted stock checklist)</option>
-        </select>
-      </label>
       <label class="block">
         <span class="font-medium">Warehouse <span class="text-red-500">*</span></span>
         <select name="warehouse_scope" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
@@ -639,7 +632,7 @@
       </label>
       <label class="block">
         <span class="font-medium">Session Name <span class="text-red-500">*</span></span>
-        <input name="name" type="text" placeholder="e.g. EOM Count · HC WH1 BANAWE · Jan 2027" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+        <input name="name" type="text" placeholder="e.g. Cycle Count · HC WH1 BANAWE · 2026-12-31" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
       </label>
       <label class="block">
         <span class="font-medium">Count Date</span>
@@ -647,7 +640,7 @@
       </label>
       <label class="block">
         <span class="font-medium">Notes</span>
-        <textarea name="notes" rows="2" placeholder="Optional scope notes (e.g. Chandeliers zone or full EOM)" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"></textarea>
+        <textarea name="notes" rows="2" placeholder="Optional scope notes (e.g. Chandeliers zone or End-of-Month count)" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"></textarea>
       </label>
       <p id="newSessionError" class="hidden rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700"></p>
     </div>
@@ -3359,12 +3352,9 @@ $('#sessionSelect').addEventListener('change', (e) => switchWebSession(e.target.
 
 function suggestNewSessionName() {
   const f = $('#newSessionForm');
-  const mode = f.mode.value;
   const wh = f.warehouse_scope.value;
   const d = f.count_date.value || today();
-  f.name.value = mode === 'eom_count'
-    ? `EOM Count · ${wh} · ${d.slice(0, 7)}`
-    : `Cycle Count · ${wh} · ${d}`;
+  f.name.value = `Cycle Count · ${wh} · ${d}`;
 }
 $('#btnNewSession').addEventListener('click', () => {
   const f = $('#newSessionForm');
@@ -3374,7 +3364,6 @@ $('#btnNewSession').addEventListener('click', () => {
   $('#newSessionError').classList.add('hidden');
   openModal('#newSessionModal');
 });
-$('#newSessionForm [name="mode"]').addEventListener('change', suggestNewSessionName);
 $('#newSessionForm [name="warehouse_scope"]').addEventListener('change', suggestNewSessionName);
 $('#newSessionForm [name="count_date"]').addEventListener('change', suggestNewSessionName);
 
@@ -3390,7 +3379,7 @@ $('#newSessionForm').addEventListener('submit', async (e) => {
       method: 'POST',
       body: JSON.stringify({
         name: f.name.value.trim(),
-        mode: f.mode.value,
+        mode: 'cycle_count',
         warehouse_scope: f.warehouse_scope.value,
         count_date: f.count_date.value || today(),
         notes: f.notes.value.trim(),
