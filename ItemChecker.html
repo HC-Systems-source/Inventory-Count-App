@@ -120,6 +120,7 @@
       <button data-tab="search" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition bg-white text-teal-800 shadow-sm">Item Search</button>
       <button data-tab="items" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition text-slate-500">All Items</button>
       <button data-tab="counted" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition text-slate-500">Counted</button>
+      <button data-tab="matched" class="tab-btn flex-1 sm:flex-none text-center rounded-md px-3 py-1.5 font-medium transition text-slate-500">Matched</button>
       <button data-tab="sql" class="tab-btn hidden rounded-md px-3 py-1.5 font-medium">SQL Console</button>
     </nav>
   </div>
@@ -347,9 +348,8 @@
     </div>
   </section>
 
-  <!-- COUNTED TAB: every item with at least one bin_counts entry (counting in progress or already
-       submitted) — a quick way to see everything that's been touched so far, without All Items' full
-       48k-row catalog to scroll past. Same click-to-expand bin breakdown as All Items. -->
+  <!-- COUNTED TAB: ongoing counts only (items with at least one bin_counts entry that are still
+       TO COUNT / pending verifier or MISMATCH). Completed MATCH items live in the Matched tab. -->
   <section id="tab-counted" class="hidden">
     <div class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-200">
       <input id="cSearch" type="search" placeholder="Search Item Name, SKU, ItemRef, Warehouse or Bin…" class="basis-full sm:basis-auto sm:min-w-[220px] sm:flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
@@ -368,7 +368,36 @@
         <tbody id="countedRows" class="divide-y divide-slate-100"></tbody>
       </table>
       <ul id="countedList" class="hidden divide-y divide-slate-100"></ul>
+      <div id="countedLoadMoreWrap" class="hidden border-t border-slate-100 px-4 py-3 text-center">
+        <button id="btnCountedLoadMore" type="button" class="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50">Show more</button>
+      </div>
       <div id="countedEmptyState" class="hidden px-4 py-12 text-center text-slate-500"></div>
+    </div>
+  </section>
+
+  <!-- MATCHED TAB: completed counted items where every bin entry has Counter = Verifier (MATCH). -->
+  <section id="tab-matched" class="hidden">
+    <div class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-200">
+      <input id="mSearch" type="search" placeholder="Search Item Name, SKU, ItemRef, Warehouse or Bin…" class="basis-full sm:basis-auto sm:min-w-[220px] sm:flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+      <span id="matchedRowCount" class="ml-auto text-sm text-slate-500"></span>
+    </div>
+    <div class="overflow-x-auto rounded-xl bg-white shadow-sm ring-1 ring-slate-200">
+      <table id="matchedTable" class="hidden min-w-full text-sm">
+        <thead class="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
+          <tr>
+            <th class="px-4 py-3">Item Name</th>
+            <th class="px-4 py-3">SKU</th>
+            <th class="px-4 py-3">ItemRef</th>
+            <th class="px-4 py-3">Status</th>
+          </tr>
+        </thead>
+        <tbody id="matchedRows" class="divide-y divide-slate-100"></tbody>
+      </table>
+      <ul id="matchedList" class="hidden divide-y divide-slate-100"></ul>
+      <div id="matchedLoadMoreWrap" class="hidden border-t border-slate-100 px-4 py-3 text-center">
+        <button id="btnMatchedLoadMore" type="button" class="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50">Show more</button>
+      </div>
+      <div id="matchedEmptyState" class="hidden px-4 py-12 text-center text-slate-500"></div>
     </div>
   </section>
 
@@ -1946,17 +1975,29 @@ function listItems() {
   return query(sql, p);
 }
 
-// The "Counted" tab: every item that has at least one bin_counts row — counting in progress or
-// already submitted — regardless of status. A much smaller, naturally-bounded list than All Items'
-// full catalog, so no need for its stat cards/active/status filters, just a search box.
+// The "Counted" tab shows ongoing counts only (TO COUNT / MISMATCH — items with at least one
+// bin_counts row that still need Verifier sign-off or recount). Completed MATCH items are separated
+// into the "Matched" tab below so ongoing work is immediately visible.
 let countedSearch = '';
-function listCountedItems() {
-  const where = ['id IN (SELECT DISTINCT item_id FROM bin_counts)'], p = [];
-  if (countedSearch) {
-    const like = '%' + countedSearch.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
-    where.push("(item_name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR item_ref LIKE ? ESCAPE '\\' OR warehouse LIKE ? ESCAPE '\\' OR bin_location LIKE ? ESCAPE '\\')");
-    p.push(like, like, like, like, like);
+let matchedSearch = '';
+function buildCountedWhere(searchText, matchOnly) {
+  const where = [
+    'id IN (SELECT DISTINCT item_id FROM bin_counts)',
+    matchOnly ? "status = 'MATCH'" : "status <> 'MATCH'",
+  ], p = [];
+  if (searchText) {
+    const like = '%' + searchText.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+    where.push(`(item_name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR item_ref LIKE ? ESCAPE '\\' OR warehouse LIKE ? ESCAPE '\\' OR bin_location LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM bin_counts bc WHERE bc.item_id = v_item_check.id AND (bc.warehouse LIKE ? ESCAPE '\\' OR bc.bin_location LIKE ? ESCAPE '\\')))`);
+    p.push(like, like, like, like, like, like, like);
   }
+  return { where, p };
+}
+function listCountedItems() {
+  const { where, p } = buildCountedWhere(countedSearch, false);
+  return query(`SELECT * FROM v_item_check WHERE ${where.join(' AND ')} ORDER BY CASE status WHEN 'MISMATCH' THEN 0 ELSE 1 END, item_name COLLATE NOCASE`, p);
+}
+function listMatchedItems() {
+  const { where, p } = buildCountedWhere(matchedSearch, true);
   return query(`SELECT * FROM v_item_check WHERE ${where.join(' AND ')} ORDER BY item_name COLLATE NOCASE`, p);
 }
 
@@ -2097,16 +2138,22 @@ function openPhotoPreview(src) {
 }
 $('#scBoxPhoto')?.addEventListener('click', () => { if ($('#scBoxPhoto').src) openPhotoPreview($('#scBoxPhoto').src); });
 $('#scItemPhoto')?.addEventListener('click', () => { if ($('#scItemPhoto').src) openPhotoPreview($('#scItemPhoto').src); });
-$('#countedRows').addEventListener('change', (e) => {
-  const input = e.target.closest('[data-counted-photo]');
-  if (input) onCountedPhotoChosen(input);
-});
-$('#countedRows').addEventListener('click', (e) => {
-  const img = e.target.closest('[data-counted-photo-view]');
-  if (!img) return;
-  const row = query(`SELECT ${img.dataset.countedPhotoView}_photo AS src FROM items WHERE id = ?`, [Number(img.dataset.countedPhotoViewId)])[0];
-  if (row?.src) openPhotoPreview(row.src);
-});
+function bindCountedPhotoEvents(tbodySel) {
+  const el = $(tbodySel);
+  if (!el) return;
+  el.addEventListener('change', (e) => {
+    const input = e.target.closest('[data-counted-photo]');
+    if (input) onCountedPhotoChosen(input);
+  });
+  el.addEventListener('click', (e) => {
+    const img = e.target.closest('[data-counted-photo-view]');
+    if (!img) return;
+    const row = query(`SELECT ${img.dataset.countedPhotoView}_photo AS src FROM items WHERE id = ?`, [Number(img.dataset.countedPhotoViewId)])[0];
+    if (row?.src) openPhotoPreview(row.src);
+  });
+}
+bindCountedPhotoEvents('#countedRows');
+bindCountedPhotoEvents('#matchedRows');
 
 // The "All Items" tab's stat tiles/table/list are the only things that need a full scan+sort over
 // every item (tens of thousands of rows at full catalog scale) — skip rebuilding them whenever that
@@ -2114,9 +2161,11 @@ $('#countedRows').addEventListener('click', (e) => {
 // always calls render() fresh the moment the user actually switches to it. This is what makes a
 // single bin-count save fast even at full catalog size: it no longer pays for a screen nobody is
 // looking at.
-// Paginate "All Items" so typing or 4-second polling never builds 49,000 <tr> DOM nodes at once.
+// Paginate "All Items", "Counted", and "Matched" so typing or 4-second polling never builds thousands of DOM nodes at once.
 const ALL_ITEMS_PAGE_SIZE = 200;
 let allItemsLimit = ALL_ITEMS_PAGE_SIZE;
+let countedLimit = ALL_ITEMS_PAGE_SIZE;
+let matchedLimit = ALL_ITEMS_PAGE_SIZE;
 // When a 4-second background poll refreshes while a Counter/Verifier is actively typing inside
 // #scBinEntries (or scrolling a bin dropdown), defer redrawing #scBinEntries until blur so the
 // soft keyboard and uncommitted typing are never destroyed mid-entry.
@@ -2181,20 +2230,26 @@ function render(opts = {}) {
     });
   }
 
-  if (!$('#tab-counted').classList.contains('hidden')) {
-    const rows = listCountedItems();
-    $('#countedRowCount').textContent = `Showing ${fmt(rows.length)}`;
+  const renderCountedSection = ({
+    tabSel, rows: allRows, limit, countSel, tableSel, listSel, tbodySel,
+    loadMoreWrapSel, loadMoreBtnSel, emptySel, searchText, emptyDefaultText, emptySearchText,
+  }) => {
+    if ($(tabSel).classList.contains('hidden')) return;
+    const rows = allRows.slice(0, limit);
+    $(countSel).textContent = allRows.length > rows.length
+      ? `Showing ${fmt(rows.length)} of ${fmt(allRows.length)}`
+      : `Showing ${fmt(rows.length)}`;
     const wide = WIDE.matches;
-    $('#countedTable').classList.toggle('hidden', !wide);
-    $('#countedList').classList.toggle('hidden', wide);
-    $('#countedRows').innerHTML = !wide ? '' : rows.map((r) => `
+    $(tableSel).classList.toggle('hidden', !wide);
+    $(listSel).classList.toggle('hidden', wide);
+    $(tbodySel).innerHTML = !wide ? '' : rows.map((r) => `
       <tr data-open="${r.id}" class="cursor-pointer ${r.active ? '' : 'text-slate-400'} ${r.id === expandedItemId ? 'bg-teal-50 ring-1 ring-inset ring-teal-300' : 'hover:bg-slate-50'}">
         <td class="px-4 py-2.5 font-medium ${r.active ? 'text-slate-800' : ''}">${esc(r.item_name)}</td>
         <td class="px-4 py-2.5 font-mono text-xs">${esc(r.sku)}</td>
         <td class="px-4 py-2.5 text-xs">${r.item_ref ? esc(r.item_ref) : '<span class="text-slate-300">—</span>'}</td>
         <td class="px-4 py-2.5">${badge(r.status)}</td>
       </tr>${r.id === expandedItemId ? `<tr><td colspan="4" class="p-0">${countedPhotosHtml(r)}${binBreakdownHtml(r.id, r.physical_stock)}</td></tr>` : ''}`).join('');
-    $('#countedList').innerHTML = wide ? '' : rows.map((r) => `
+    $(listSel).innerHTML = wide ? '' : rows.map((r) => `
       <li><button type="button" data-open="${r.id}" class="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-slate-100 ${r.active ? '' : 'opacity-50'}">
         <span class="min-w-0 flex-1">
           <span class="line-clamp-2 block font-medium text-slate-800">${esc(r.item_name)}</span>
@@ -2203,12 +2258,53 @@ function render(opts = {}) {
         </span>
         <span class="text-xl text-slate-300">›</span>
       </button></li>`).join('');
-    const emptyC = $('#countedEmptyState');
-    if (rows.length) { emptyC.classList.add('hidden'); }
-    else {
-      emptyC.classList.remove('hidden');
-      emptyC.textContent = countedSearch ? 'No counted items match the search.' : 'No items counted yet — once a bin entry is added to an item, it shows up here.';
+    const hasMore = allRows.length > rows.length;
+    $(loadMoreWrapSel).classList.toggle('hidden', !hasMore);
+    if (hasMore) {
+      $(loadMoreBtnSel).textContent = `Show more (${fmt(allRows.length - rows.length)} remaining)`;
     }
+    const emptyEl = $(emptySel);
+    if (allRows.length) { emptyEl.classList.add('hidden'); }
+    else {
+      emptyEl.classList.remove('hidden');
+      emptyEl.textContent = searchText ? emptySearchText : emptyDefaultText;
+    }
+  };
+
+  if (!$('#tab-counted').classList.contains('hidden')) {
+    renderCountedSection({
+      tabSel: '#tab-counted',
+      rows: listCountedItems(),
+      limit: countedLimit,
+      countSel: '#countedRowCount',
+      tableSel: '#countedTable',
+      listSel: '#countedList',
+      tbodySel: '#countedRows',
+      loadMoreWrapSel: '#countedLoadMoreWrap',
+      loadMoreBtnSel: '#btnCountedLoadMore',
+      emptySel: '#countedEmptyState',
+      searchText: countedSearch,
+      emptySearchText: 'No ongoing counts match the search.',
+      emptyDefaultText: 'No ongoing counts — items waiting for Verifier or with a mismatch show up here. Completed items are in Matched.',
+    });
+  }
+
+  if (!$('#tab-matched').classList.contains('hidden')) {
+    renderCountedSection({
+      tabSel: '#tab-matched',
+      rows: listMatchedItems(),
+      limit: matchedLimit,
+      countSel: '#matchedRowCount',
+      tableSel: '#matchedTable',
+      listSel: '#matchedList',
+      tbodySel: '#matchedRows',
+      loadMoreWrapSel: '#matchedLoadMoreWrap',
+      loadMoreBtnSel: '#btnMatchedLoadMore',
+      emptySel: '#matchedEmptyState',
+      searchText: matchedSearch,
+      emptySearchText: 'No matched items match the search.',
+      emptyDefaultText: 'No matched items yet — once Counter and Verifier agree on every bin for an item, it moves here.',
+    });
   }
 
   if (typeof currentSearchItemId !== 'undefined' && currentSearchItemId) {
@@ -2575,6 +2671,8 @@ $('#itemRows').addEventListener('click', onOpenClick);
 $('#itemList').addEventListener('click', onOpenClick);
 $('#countedRows').addEventListener('click', onOpenClick);
 $('#countedList').addEventListener('click', onOpenClick);
+$('#matchedRows').addEventListener('click', onOpenClick);
+$('#matchedList').addEventListener('click', onOpenClick);
 
 $('#dActive').addEventListener('click', (e) => {
   if (!e.target.closest('[data-toggle]')) return;
@@ -2612,6 +2710,7 @@ function syncFilters() {
 }
 let filterSearchTimer = null;
 let countedSearchTimer = null;
+let matchedSearchTimer = null;
 $('#fSearch').addEventListener('input', (e) => {
   state.search = e.target.value.trim();
   allItemsLimit = ALL_ITEMS_PAGE_SIZE;
@@ -2620,8 +2719,23 @@ $('#fSearch').addEventListener('input', (e) => {
 });
 $('#cSearch').addEventListener('input', (e) => {
   countedSearch = e.target.value.trim();
+  countedLimit = ALL_ITEMS_PAGE_SIZE;
   clearTimeout(countedSearchTimer);
   countedSearchTimer = setTimeout(() => render(), 150);
+});
+$('#mSearch').addEventListener('input', (e) => {
+  matchedSearch = e.target.value.trim();
+  matchedLimit = ALL_ITEMS_PAGE_SIZE;
+  clearTimeout(matchedSearchTimer);
+  matchedSearchTimer = setTimeout(() => render(), 150);
+});
+$('#btnCountedLoadMore')?.addEventListener('click', () => {
+  countedLimit += ALL_ITEMS_PAGE_SIZE;
+  render();
+});
+$('#btnMatchedLoadMore')?.addEventListener('click', () => {
+  matchedLimit += ALL_ITEMS_PAGE_SIZE;
+  render();
 });
 $('#fActive').addEventListener('change', (e) => { state.active = e.target.value; allItemsLimit = ALL_ITEMS_PAGE_SIZE; render(); });
 $('#fStatus').addEventListener('change', (e) => { state.status = e.target.value; allItemsLimit = ALL_ITEMS_PAGE_SIZE; render(); });
@@ -2659,6 +2773,7 @@ function showTab(name) {
   $('#tab-search').classList.toggle('hidden', name !== 'search');
   $('#tab-items').classList.toggle('hidden', name !== 'items');
   $('#tab-counted').classList.toggle('hidden', name !== 'counted');
+  $('#tab-matched').classList.toggle('hidden', name !== 'matched');
   $('#tab-sql').classList.toggle('hidden', name !== 'sql');
   $$('.tab-btn').forEach((b) => {
     const on = b.dataset.tab === name;
@@ -2667,7 +2782,7 @@ function showTab(name) {
     b.classList.toggle('shadow-sm', on);
     b.classList.toggle('text-slate-500', !on);
   });
-  if (name === 'items' || name === 'counted') render();
+  if (name === 'items' || name === 'counted' || name === 'matched') render();
   if (name === 'search') {
     if (!currentSearchItemId) {
       setTimeout(() => $('#tabSearchInput')?.focus(), 60);
@@ -4454,6 +4569,7 @@ async function init() {
     $('#mainTabsBar')?.classList.add('hidden');
     $('button[data-tab="items"]').classList.add('hidden');
     $('button[data-tab="counted"]').classList.add('hidden');
+    $('button[data-tab="matched"]').classList.add('hidden');
     window.Capacitor?.Plugins?.App?.addListener?.('backButton', handleHardwareBack);
   }
   if (typeof initSqlJs === 'undefined' || (!PHONE_APP && typeof XLSX === 'undefined')) {
