@@ -205,6 +205,18 @@ app.post('/api/sync', async (req, res, next) => {
     for (const u of updates) {
       const fields = WRITE_FIELDS.filter((f) => f in u);
       if (!fields.length) continue;
+      // Never lose an existing box/item photo when a client (including older APKs) uploads a new one
+      // over items.box_photo / items.item_photo — archive the previous photo and append the new one
+      // inside item_photos so every upload is preserved.
+      const touchingPhoto = fields.includes('box_photo') || fields.includes('item_photo');
+      let oldPhotoRow = null;
+      if (touchingPhoto) {
+        const { rows: prevRows } = await client.query(
+          `select box_photo, item_photo, created_by from items where id = $1`,
+          [u.id],
+        );
+        oldPhotoRow = prevRows[0] || null;
+      }
       // A corrected SKU invalidates any cached Zoho check (see zoho_check_status) — clear it so
       // create-opening-stock treats it as unchecked and looks it up fresh next time, instead of
       // reusing a result that was for a different SKU entirely.
@@ -213,6 +225,38 @@ app.post('/api/sync', async (req, res, next) => {
         `update items set ${fields.map((f, i) => `${f} = $${i + 2}`).join(', ')}${extraSet} where id = $1`,
         [u.id, ...fields.map((f) => u[f])],
       );
+      if (oldPhotoRow) {
+        for (const kind of ['box', 'item']) {
+          const col = `${kind}_photo`;
+          if (!(col in u)) continue;
+          const prevUrl = oldPhotoRow[col];
+          const nextUrl = u[col];
+          if (prevUrl && prevUrl !== nextUrl && typeof prevUrl === 'string' && prevUrl.startsWith('data:image/')) {
+            const { rows: hasPrev } = await client.query(
+              `select 1 from item_photos where item_id = $1 and kind = $2 and data_url = $3 limit 1`,
+              [u.id, kind, prevUrl],
+            );
+            if (!hasPrev.length) {
+              await client.query(
+                `insert into item_photos (item_id, kind, data_url, uploaded_by) values ($1, $2, $3, $4)`,
+                [u.id, kind, prevUrl, oldPhotoRow.created_by || ''],
+              );
+            }
+          }
+          if (nextUrl && nextUrl !== prevUrl && typeof nextUrl === 'string' && nextUrl.startsWith('data:image/')) {
+            const { rows: hasNext } = await client.query(
+              `select 1 from item_photos where item_id = $1 and kind = $2 and data_url = $3 limit 1`,
+              [u.id, kind, nextUrl],
+            );
+            if (!hasNext.length) {
+              await client.query(
+                `insert into item_photos (item_id, kind, data_url, uploaded_by) values ($1, $2, $3, $4)`,
+                [u.id, kind, nextUrl, u.created_by || oldPhotoRow.created_by || ''],
+              );
+            }
+          }
+        }
+      }
     }
     const itemIdMap = [];
     for (const r of inserts) {
@@ -220,7 +264,19 @@ app.post('/api/sync', async (req, res, next) => {
         `insert into items (${WRITE_FIELDS.join(', ')}) values (${WRITE_FIELDS.map((_, i) => `$${i + 1}`).join(', ')}) returning id`,
         WRITE_FIELDS.map((f) => r[f]),
       );
-      if (r._client_id != null && insRows[0]) itemIdMap.push([Number(r._client_id), Number(insRows[0].id)]);
+      if (insRows[0]) {
+        const newId = Number(insRows[0].id);
+        if (r._client_id != null) itemIdMap.push([Number(r._client_id), newId]);
+        for (const kind of ['box', 'item']) {
+          const url = r[`${kind}_photo`];
+          if (url && typeof url === 'string' && url.startsWith('data:image/')) {
+            await client.query(
+              `insert into item_photos (item_id, kind, data_url, uploaded_by) values ($1, $2, $3, $4)`,
+              [newId, kind, url, r.created_by || ''],
+            );
+          }
+        }
+      }
     }
     const itemIdLookup = new Map(itemIdMap);
     for (const r of bcInserts) {
@@ -362,6 +418,87 @@ app.post('/api/sync', async (req, res, next) => {
   } finally {
     client.release();
   }
+});
+
+// ---------- Append-only Item / Entry Photo Gallery (no overwrite) ----------
+
+app.get('/api/item-photos', async (req, res, next) => {
+  try {
+    const itemId = Number(req.query.item_id);
+    if (!Number.isFinite(itemId)) return res.status(400).json({ error: 'item_id is required.' });
+    const { rows } = await pool.query(
+      `select p.id, p.item_id, p.bin_count_id, p.kind, p.data_url, p.uploaded_by, p.created_at,
+              bc.bin_location, bc.warehouse
+         from item_photos p
+         left join bin_counts bc on bc.id = p.bin_count_id
+        where p.item_id = $1
+        order by p.created_at asc, p.id asc`,
+      [itemId],
+    );
+    res.json({ photos: rows });
+  } catch (ex) { next(ex); }
+});
+
+app.post('/api/item-photos', async (req, res, next) => {
+  try {
+    const itemId = Number(req.body?.item_id);
+    const binCountId = req.body?.bin_count_id != null && req.body?.bin_count_id !== '' ? Number(req.body.bin_count_id) : null;
+    const kind = String(req.body?.kind || '').trim();
+    const dataUrl = String(req.body?.data_url || '').trim();
+    const uploadedBy = String(req.body?.uploaded_by || '').trim();
+
+    if (!Number.isFinite(itemId)) return res.status(400).json({ error: 'item_id is required.' });
+    if (kind !== 'box' && kind !== 'item') return res.status(400).json({ error: 'kind must be box or item.' });
+    if (!dataUrl.startsWith('data:image/')) return res.status(400).json({ error: 'Valid image data URL is required.' });
+    if (binCountId !== null && !Number.isFinite(binCountId)) return res.status(400).json({ error: 'Invalid bin_count_id.' });
+
+    const { rows: itemCheck } = await pool.query('select id, box_photo, item_photo from items where id = $1', [itemId]);
+    if (!itemCheck.length) return res.status(404).json({ error: 'Item not found.' });
+
+    const { rows } = await pool.query(
+      `insert into item_photos (item_id, bin_count_id, kind, data_url, uploaded_by)
+       values ($1, $2, $3, $4, $5)
+       returning id, item_id, bin_count_id, kind, data_url, uploaded_by, created_at`,
+      [itemId, binCountId, kind, dataUrl, uploadedBy],
+    );
+
+    // Populate legacy single-column items.box_photo / item_photo ONLY when it is currently empty,
+    // so an existing photo is never overwritten and older clients still see has_box_photo/has_item_photo.
+    const col = `${kind}_photo`;
+    if (!itemCheck[0][col]) {
+      await pool.query(`update items set ${col} = $2 where id = $1 and ${col} is null`, [itemId, dataUrl]);
+    }
+
+    let binInfo = {};
+    if (binCountId !== null) {
+      const { rows: bcRows } = await pool.query('select bin_location, warehouse from bin_counts where id = $1', [binCountId]);
+      if (bcRows[0]) binInfo = bcRows[0];
+    }
+    res.status(201).json({ photo: { ...rows[0], ...binInfo } });
+  } catch (ex) { next(ex); }
+});
+
+app.delete('/api/item-photos/:id', async (req, res, next) => {
+  try {
+    const photoId = Number(req.params.id);
+    if (!Number.isFinite(photoId)) return res.status(400).json({ error: 'Invalid photo id.' });
+    const { rows: delRows } = await pool.query(
+      `delete from item_photos where id = $1 returning id, item_id, kind, data_url`,
+      [photoId],
+    );
+    if (!delRows.length) return res.status(404).json({ error: 'Photo not found.' });
+    const deleted = delRows[0];
+    const col = `${deleted.kind}_photo`;
+    const { rows: itemRows } = await pool.query(`select ${col} as cur from items where id = $1`, [deleted.item_id]);
+    if (itemRows[0] && itemRows[0].cur === deleted.data_url) {
+      const { rows: nextRows } = await pool.query(
+        `select data_url from item_photos where item_id = $1 and kind = $2 order by created_at desc, id desc limit 1`,
+        [deleted.item_id, deleted.kind],
+      );
+      await pool.query(`update items set ${col} = $2 where id = $1`, [deleted.item_id, nextRows[0]?.data_url || null]);
+    }
+    res.json({ ok: true, id: deleted.id, item_id: deleted.item_id });
+  } catch (ex) { next(ex); }
 });
 
 // Pushes Opening Stock to Zoho for every item with at least one submitted bin count, EXCEPT:

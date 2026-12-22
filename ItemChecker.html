@@ -518,7 +518,7 @@
           <span class="font-medium">Box Photo</span>
           <div class="mt-1 space-y-1.5">
             <img id="itemFormBoxPreview" class="hidden h-24 w-full rounded-lg border border-slate-200 object-cover">
-            <p id="itemFormBoxExisting" class="hidden rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-700">Photo already set — choosing a new one replaces it.</p>
+            <p id="itemFormBoxExisting" class="hidden rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-700">Photo already set — choosing a new one adds another photo (will not overwrite).</p>
             <input id="itemFormBoxInput" type="file" accept="image/*"
               class="block w-full text-xs file:mr-2 file:rounded-lg file:border-0 file:bg-teal-50 file:px-2 file:py-1.5 file:text-xs file:font-medium file:text-teal-800 hover:file:bg-teal-100">
             <button type="button" id="itemFormBoxRemove" class="hidden text-xs font-medium text-red-600 hover:underline">Remove photo</button>
@@ -528,7 +528,7 @@
           <span class="font-medium">Item Photo</span>
           <div class="mt-1 space-y-1.5">
             <img id="itemFormItemPreview" class="hidden h-24 w-full rounded-lg border border-slate-200 object-cover">
-            <p id="itemFormItemExisting" class="hidden rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-700">Photo already set — choosing a new one replaces it.</p>
+            <p id="itemFormItemExisting" class="hidden rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-700">Photo already set — choosing a new one adds another photo (will not overwrite).</p>
             <input id="itemFormItemInput" type="file" accept="image/*"
               class="block w-full text-xs file:mr-2 file:rounded-lg file:border-0 file:bg-teal-50 file:px-2 file:py-1.5 file:text-xs file:font-medium file:text-teal-800 hover:file:bg-teal-100">
             <button type="button" id="itemFormItemRemove" class="hidden text-xs font-medium text-red-600 hover:underline">Remove photo</button>
@@ -2042,6 +2042,13 @@ function binEntryStatus(entry) {
 // under the same Quantity column so it reads as part of the same table, not a separate line.
 function binBreakdownHtml(itemId, physicalStock) {
   const warehouse = query('SELECT warehouse FROM items WHERE id = ?', [itemId])[0]?.warehouse || '';
+  const entryPhotoCounts = new Map();
+  for (const p of (itemPhotosCache.get(itemId) || [])) {
+    if (p.bin_count_id != null) {
+      const bid = Number(p.bin_count_id);
+      entryPhotoCounts.set(bid, (entryPhotoCounts.get(bid) || 0) + 1);
+    }
+  }
   // A blank entry that's been added but not yet touched (no Counter, no Verifier) isn't shown here —
   // there's nothing counted to summarize yet, so it would just read as a confusing "pending" row.
   const entries = query(
@@ -2051,9 +2058,16 @@ function binBreakdownHtml(itemId, physicalStock) {
   const sess = currentSessionObj();
   const isCycleOrEom = !!(sess && sess.mode !== 'opening_stock');
   const rows = entries.length
-    ? entries.map((e) => `
+    ? entries.map((e) => {
+        const epCount = entryPhotoCounts.get(Number(e.id)) || 0;
+        const entryPhotoBtn = ONLINE ? `
+          <label class="mt-0.5 inline-flex cursor-pointer items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-teal-700 hover:bg-teal-50">
+            + Photo${epCount ? ` (${epCount})` : ''}
+            <input type="file" accept="image/*" data-entry-photo="item" data-entry-photo-item-id="${itemId}" data-entry-photo-bc-id="${e.id}" class="sr-only">
+          </label>` : '';
+        return `
         <tr class="border-t border-slate-100">
-          <td class="px-4 py-1.5 text-slate-700">${esc(e.bin_location || '—')}</td>
+          <td class="px-4 py-1.5 text-slate-700"><div>${esc(e.bin_location || '—')}</div>${entryPhotoBtn}</td>
           <td class="px-4 py-1.5 text-right num font-semibold text-slate-900">${e.verifier_count === null ? '—' : fmt(e.verifier_count)}</td>
           <td class="px-4 py-1.5 text-slate-700">${esc(e.warehouse || warehouse) || '—'}</td>
           <td class="px-4 py-1.5">${badge(binEntryStatus(e))}</td>
@@ -2068,7 +2082,8 @@ function binBreakdownHtml(itemId, physicalStock) {
           <td class="max-w-[240px] whitespace-pre-wrap break-words px-4 py-1.5 text-slate-700">${e.commitment_notes ? esc(e.commitment_notes) : '<span class="text-slate-300">—</span>'}</td>
           <td class="px-4 py-1.5 num text-slate-700">${countCell(e.counter_count, e.counter_name)}</td>
           <td class="px-4 py-1.5 num text-slate-700">${countCell(e.verifier_count, e.verifier_name)}</td>
-        </tr>`).join('')
+        </tr>`;
+      }).join('')
     : `<tr><td colspan="9" class="px-4 py-2 text-sm text-slate-400">${isCycleOrEom ? 'No counts yet.' : 'No bins counted yet.'}</td></tr>`;
   return `
     <div class="overflow-x-auto">
@@ -2104,38 +2119,102 @@ function binBreakdownHtml(itemId, physicalStock) {
     </div>`;
 }
 
-// Shown above the bin breakdown when a row is expanded on All Items, Counted, and Matched tabs so
-// reference photos can be checked, uploaded, or replaced right during desk review without switching
-// over to Edit Item.
+// Append-only photo gallery cache (keyed by item_id) — fetched lazily when a row expands so
+// polling stays lightweight while every entry/upload keeps its own photo without overwriting.
+const itemPhotosCache = new Map();
+const itemPhotosLoading = new Set();
+
+async function ensureItemPhotosLoaded(itemId, force = false) {
+  if (!ONLINE || !itemId) return;
+  if (!force && (itemPhotosCache.has(itemId) || itemPhotosLoading.has(itemId))) return;
+  itemPhotosLoading.add(itemId);
+  try {
+    const resp = await apiFetch(`/api/item-photos?item_id=${encodeURIComponent(itemId)}`);
+    itemPhotosCache.set(itemId, Array.isArray(resp?.photos) ? resp.photos : []);
+    if (expandedItemId === itemId) render();
+  } catch { /* keep legacy thumbnail fallback visible if offline/transient error */ }
+  finally { itemPhotosLoading.delete(itemId); }
+}
+
+// Shown above the bin breakdown when a row is expanded on All Items, Counted, and Matched tabs.
+// Every upload appends a new photo (never overwrites existing photos from other entries/devices).
 function countedPhotosHtml(r) {
-  const slot = (label, kind, src) => `
-    <div class="flex flex-col gap-1">
-      <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">${label}</div>
-      ${src ? `<img src="${esc(src)}" data-counted-photo-view="${kind}" data-counted-photo-view-id="${r.id}" class="h-20 w-28 cursor-pointer rounded-lg border border-slate-200 object-cover hover:ring-2 hover:ring-teal-400">` : '<div class="flex h-20 w-28 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white text-[11px] text-slate-400">No photo</div>'}
-      <label class="inline-flex w-28 cursor-pointer items-center justify-center rounded-md bg-teal-50 px-2 py-1 text-[11px] font-medium text-teal-800 ring-1 ring-inset ring-teal-200 hover:bg-teal-100">
-        ${src ? 'Replace photo' : 'Upload photo'}
-        <input type="file" accept="image/*" data-counted-photo="${kind}" data-counted-photo-id="${r.id}" class="sr-only">
-      </label>
-    </div>`;
+  if (ONLINE && !itemPhotosCache.has(r.id) && !itemPhotosLoading.has(r.id)) {
+    queueMicrotask(() => ensureItemPhotosLoaded(r.id));
+  }
+  const cached = itemPhotosCache.get(r.id);
+  const legacyList = (kind) => (r[`${kind}_photo`] ? [{ id: null, kind, data_url: r[`${kind}_photo`], uploaded_by: r.created_by || '', bin_location: '' }] : []);
+  const photosFor = (kind) => {
+    if (cached) return cached.filter((p) => p.kind === kind);
+    return legacyList(kind);
+  };
+  const slot = (label, kind) => {
+    const list = photosFor(kind);
+    const thumbs = list.length
+      ? list.map((p) => {
+          const meta = [p.bin_location ? p.bin_location : '', p.uploaded_by ? p.uploaded_by : ''].filter(Boolean).join(' · ');
+          const title = [label, meta, p.created_at ? localTime(p.created_at) : ''].filter(Boolean).join(' — ');
+          return `
+            <div class="group relative">
+              <img src="${esc(p.data_url)}" title="${esc(title)}"
+                data-counted-photo-view="${kind}" data-counted-photo-view-id="${r.id}" ${p.id != null ? `data-counted-photo-row-id="${p.id}"` : ''}
+                class="h-20 w-24 cursor-pointer rounded-lg border border-slate-200 object-cover hover:ring-2 hover:ring-teal-400">
+              ${p.id != null ? `<button type="button" title="Delete this photo" data-delete-item-photo="${p.id}" data-delete-item-photo-item="${r.id}"
+                class="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-red-600 text-[10px] font-bold text-white shadow hover:bg-red-700">×</button>` : ''}
+              ${p.bin_location ? `<div class="mt-0.5 max-w-24 truncate rounded bg-slate-200/80 px-1 py-0.5 text-[9px] font-medium text-slate-700" title="${esc(p.bin_location)}">${esc(p.bin_location)}</div>` : ''}
+            </div>`;
+        }).join('')
+      : '<div class="flex h-20 w-24 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white text-[11px] text-slate-400">No photo</div>';
+    return `
+      <div class="flex flex-col gap-1.5">
+        <div class="flex items-center gap-2">
+          <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">${label}${list.length ? ` (${list.length})` : ''}</div>
+          <label class="inline-flex cursor-pointer items-center justify-center rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800 ring-1 ring-inset ring-teal-200 hover:bg-teal-100">
+            + Add Photo
+            <input type="file" accept="image/*" data-counted-photo="${kind}" data-counted-photo-id="${r.id}" class="sr-only">
+          </label>
+        </div>
+        <div class="flex flex-wrap gap-2">${thumbs}</div>
+      </div>`;
+  };
   return `
-    <div class="flex flex-wrap gap-4 border-t border-slate-100 bg-slate-50 px-4 py-2">
-      ${slot('Box Photo', 'box', r.box_photo)}
-      ${slot('Item Photo', 'item', r.item_photo)}
+    <div class="flex flex-wrap gap-6 border-t border-slate-100 bg-slate-50 px-4 py-2.5">
+      ${slot('Box Photo', 'box')}
+      ${slot('Item Photo', 'item')}
     </div>`;
 }
-async function onCountedPhotoChosen(input) {
-  const kind = input.dataset.countedPhoto;
-  const itemId = Number(input.dataset.countedPhotoId);
+async function appendPhotoToServer(itemId, kind, dataUrl, binCountId = null) {
+  const resp = await apiFetch('/api/item-photos', {
+    method: 'POST',
+    body: JSON.stringify({
+      item_id: itemId,
+      bin_count_id: binCountId,
+      kind,
+      data_url: dataUrl,
+      uploaded_by: USER_NAME || '',
+    }),
+  });
+  await ensureItemPhotosLoaded(itemId, true);
+  return resp?.photo || null;
+}
+async function onCountedPhotoChosen(input, binCountId = null) {
+  const kind = input.dataset.countedPhoto || input.dataset.entryPhoto || 'item';
+  const itemId = Number(input.dataset.countedPhotoId || input.dataset.entryPhotoItemId);
   const file = input.files[0];
   input.value = '';
   if (!file) return;
   try {
     const dataUrl = await resizeImageFile(file);
-    exec(`UPDATE items SET ${kind}_photo = ?, has_${kind}_photo = 1 WHERE id = ?`, [dataUrl, itemId]);
-    await persist();
-    if (lastSyncError && !lastSyncError.isNetwork) throw lastSyncError;
-    toast(`${kind === 'box' ? 'Box' : 'Item'} photo saved`);
-    render();
+    if (ONLINE) {
+      await appendPhotoToServer(itemId, kind, dataUrl, binCountId);
+      toast(`${kind === 'box' ? 'Box' : 'Item'} photo added${binCountId != null ? ' to entry' : ''}`);
+      render();
+    } else {
+      exec(`UPDATE items SET ${kind}_photo = ?, has_${kind}_photo = 1 WHERE id = ?`, [dataUrl, itemId]);
+      await persist();
+      toast(`${kind === 'box' ? 'Box' : 'Item'} photo saved`);
+      render();
+    }
   } catch (ex) { toast(ex.message, 'error'); }
 }
 // Inline lightbox modal so photo preview works reliably inside cross-origin iframes (where window.open
@@ -2151,14 +2230,32 @@ function bindCountedPhotoEvents(tbodySel) {
   const el = $(tbodySel);
   if (!el) return;
   el.addEventListener('change', (e) => {
+    const entryInput = e.target.closest('[data-entry-photo]');
+    if (entryInput) {
+      onCountedPhotoChosen(entryInput, Number(entryInput.dataset.entryPhotoBcId));
+      return;
+    }
     const input = e.target.closest('[data-counted-photo]');
-    if (input) onCountedPhotoChosen(input);
+    if (input) onCountedPhotoChosen(input, null);
   });
   el.addEventListener('click', (e) => {
+    const delBtn = e.target.closest('[data-delete-item-photo]');
+    if (delBtn) {
+      const photoId = Number(delBtn.dataset.deleteItemPhoto);
+      const itemId = Number(delBtn.dataset.deleteItemPhotoItem);
+      confirmBox('Delete photo?', 'This removes only this photo. Other photos for this item will stay intact.', 'Delete', async () => {
+        try {
+          await apiFetch(`/api/item-photos/${photoId}`, { method: 'DELETE' });
+          await ensureItemPhotosLoaded(itemId, true);
+          toast('Photo deleted');
+          render();
+        } catch (ex) { toast(ex.message, 'error'); }
+      });
+      return;
+    }
     const img = e.target.closest('[data-counted-photo-view]');
     if (!img) return;
-    const row = query(`SELECT ${img.dataset.countedPhotoView}_photo AS src FROM items WHERE id = ?`, [Number(img.dataset.countedPhotoViewId)])[0];
-    if (row?.src) openPhotoPreview(row.src);
+    openPhotoPreview(img.src);
   });
 }
 bindCountedPhotoEvents('#itemRows');
@@ -2499,8 +2596,8 @@ function openItemForm(id = null) {
   // The phone never pulls the actual photo (see fetchItems) — has_box_photo/has_item_photo are the
   // one thing it does still know, so it can warn here that uploading a new one replaces a real
   // photo it can't itself show a preview of.
-  $('#itemFormBoxExisting').classList.toggle('hidden', !(PHONE_APP && r?.has_box_photo && !r.box_photo));
-  $('#itemFormItemExisting').classList.toggle('hidden', !(PHONE_APP && r?.has_item_photo && !r.item_photo));
+  $('#itemFormBoxExisting').classList.toggle('hidden', !(r?.has_box_photo || r?.box_photo));
+  $('#itemFormItemExisting').classList.toggle('hidden', !(r?.has_item_photo || r?.item_photo));
   // Who added it is stamped once at creation and never changes on edit — shown here read-only.
   // The web app has no per-device login identity, so a new item added there has nothing to show yet.
   const createdBy = r ? r.created_by : (PHONE_APP ? USER_NAME : '');
@@ -2528,11 +2625,19 @@ form.addEventListener('submit', async (e) => {
     const active = form.active.checked ? 1 : 0;
     const isEdit = !!editingId;
     if (isEdit) {
-      const existing = query('SELECT has_box_photo, has_item_photo FROM items WHERE id = ?', [editingId])[0];
-      const hasBox = formBoxPhotoTouched ? (formBoxPhoto !== null ? 1 : 0) : existing.has_box_photo;
-      const hasItem = formItemPhotoTouched ? (formItemPhoto !== null ? 1 : 0) : existing.has_item_photo;
+      const existing = query('SELECT box_photo, item_photo, has_box_photo, has_item_photo FROM items WHERE id = ?', [editingId])[0];
+      // Append newly uploaded photos via /api/item-photos when the item already has one, so editing
+      // an item never overwrites an earlier entry's photo.
+      const appendBox = ONLINE && formBoxPhotoTouched && formBoxPhoto !== null && (existing.has_box_photo || existing.box_photo);
+      const appendItem = ONLINE && formItemPhotoTouched && formItemPhoto !== null && (existing.has_item_photo || existing.item_photo);
+      const nextBoxPhoto = appendBox ? existing.box_photo : formBoxPhoto;
+      const nextItemPhoto = appendItem ? existing.item_photo : formItemPhoto;
+      const hasBox = appendBox ? 1 : (formBoxPhotoTouched ? (formBoxPhoto !== null ? 1 : 0) : existing.has_box_photo);
+      const hasItem = appendItem ? 1 : (formItemPhotoTouched ? (formItemPhoto !== null ? 1 : 0) : existing.has_item_photo);
       exec('UPDATE items SET item_ref=?, warehouse=?, category=?, bin_location=?, active=?, notes=?, box_photo=?, item_photo=?, has_box_photo=?, has_item_photo=? WHERE id=?',
-        [ref, wh, category, bin, active, notes, formBoxPhoto, formItemPhoto, hasBox, hasItem, editingId]);
+        [ref, wh, category, bin, active, notes, nextBoxPhoto, nextItemPhoto, hasBox, hasItem, editingId]);
+      if (appendBox) await appendPhotoToServer(editingId, 'box', formBoxPhoto, null);
+      if (appendItem) await appendPhotoToServer(editingId, 'item', formItemPhoto, null);
     } else {
       if (!sku) throw new Error('SKU is required.');
       const dup = findSku(sku);
