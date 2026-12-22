@@ -293,11 +293,11 @@
         <div class="text-xs font-medium uppercase tracking-wide text-slate-500">Opening Stock Qty</div>
         <div id="statPhysical" class="num mt-1 text-xl font-bold sm:text-2xl">0</div>
       </div>
-      <!-- Merged with Total Items: the big number stays the actionable "to count" count (click still
-           filters TO COUNT), with the grand total folded in as a small secondary line underneath. -->
-      <button data-card="TO COUNT" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-amber-400">
-        <div class="text-xs font-medium uppercase tracking-wide text-amber-700">Items to count</div>
-        <div id="statToCount" class="num mt-1 text-xl font-bold sm:text-2xl text-amber-700">0</div>
+      <!-- Shows how many distinct SKUs have been counted so far (click filters All Items to counted SKUs),
+           with the grand catalog total underneath. -->
+      <button data-card="COUNTED_SKUS" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-teal-400">
+        <div class="text-xs font-medium uppercase tracking-wide text-teal-700">Counted SKUs</div>
+        <div id="statToCount" class="num mt-1 text-xl font-bold sm:text-2xl text-teal-700">0</div>
         <div class="mt-0.5 text-xs text-slate-400">of <span id="statTotal" class="num">0</span> total</div>
       </button>
       <button data-card="MISMATCH" id="statMismatchTile" class="stat-card rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm ring-1 ring-slate-200 hover:ring-red-400">
@@ -1964,6 +1964,8 @@ function listItems() {
   // yet — those don't have a bin to point to, so "Bins to count" shouldn't claim they do).
   if (state.status === 'PENDING_BINS') {
     where.push('id IN (SELECT DISTINCT item_id FROM bin_counts WHERE counter_count IS NULL OR verifier_count IS NULL)');
+  } else if (state.status === 'COUNTED_SKUS') {
+    where.push('id IN (SELECT DISTINCT item_id FROM bin_counts WHERE counter_count IS NOT NULL)');
   } else if (state.status !== 'all') { where.push('status = ?'); p.push(state.status); }
   if (state.source !== 'all') { where.push('source = ?'); p.push(state.source); }
   const cols = ['item_name', 'sku', 'item_ref'];
@@ -1982,7 +1984,7 @@ let countedSearch = '';
 let matchedSearch = '';
 function buildCountedWhere(searchText, matchOnly) {
   const where = [
-    'id IN (SELECT DISTINCT item_id FROM bin_counts)',
+    'id IN (SELECT DISTINCT item_id FROM bin_counts WHERE counter_count IS NOT NULL)',
     matchOnly ? "status = 'MATCH'" : "status <> 'MATCH'",
   ], p = [];
   if (searchText) {
@@ -2010,7 +2012,9 @@ function totals() {
                 FROM v_item_check`)[0];
   // Bin locations still missing a Counter or Verifier count — the mobile app's own per-bin status.
   const bins = query(`SELECT COUNT(*) AS n FROM bin_counts WHERE counter_count IS NULL OR verifier_count IS NULL`)[0];
-  return { ...t, bins_to_count: bins.n };
+  // Distinct SKUs/items that actually have at least one Counter count entered (ignores empty draft rows).
+  const countedSkus = query(`SELECT COUNT(DISTINCT i.id) AS n FROM items i JOIN bin_counts bc ON bc.item_id = i.id WHERE bc.counter_count IS NOT NULL`)[0];
+  return { ...t, bins_to_count: bins.n, counted_skus: countedSkus.n };
 }
 
 // ---------- Rendering ----------
@@ -2182,7 +2186,7 @@ function render(opts = {}) {
     $('#statTotal').textContent = fmt(t.total);
     $('#statBinsToCount').textContent = fmt(t.bins_to_count);
     $('#statPhysical').textContent = fmt(t.physical);
-    $('#statToCount').textContent = fmt(t.to_count);
+    $('#statToCount').textContent = fmt(t.counted_skus);
     $('#statMismatch').textContent = fmt(t.mismatch);
     $('#statManual').textContent = fmt(t.manual);
 
