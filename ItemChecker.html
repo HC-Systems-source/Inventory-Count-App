@@ -2065,10 +2065,11 @@ function binBreakdownHtml(itemId, physicalStock) {
           <td class="px-4 py-1.5 text-slate-700">${e.commitment_type && e.commitment_type !== 'none'
             ? `Reserved${e.commitment_qty !== null ? ` · ${fmt(e.commitment_qty)}` : ''}${e.commitment_ref ? ` · ${esc(e.commitment_ref)}` : ''}`
             : '—'}</td>
+          <td class="max-w-[240px] whitespace-pre-wrap break-words px-4 py-1.5 text-slate-700">${e.commitment_notes ? esc(e.commitment_notes) : '<span class="text-slate-300">—</span>'}</td>
           <td class="px-4 py-1.5 num text-slate-700">${countCell(e.counter_count, e.counter_name)}</td>
           <td class="px-4 py-1.5 num text-slate-700">${countCell(e.verifier_count, e.verifier_name)}</td>
         </tr>`).join('')
-    : `<tr><td colspan="8" class="px-4 py-2 text-sm text-slate-400">${isCycleOrEom ? 'No counts yet.' : 'No bins counted yet.'}</td></tr>`;
+    : `<tr><td colspan="9" class="px-4 py-2 text-sm text-slate-400">${isCycleOrEom ? 'No counts yet.' : 'No bins counted yet.'}</td></tr>`;
   return `
     <div class="overflow-x-auto">
     <table class="w-full border-t border-slate-100 bg-slate-50 text-sm">
@@ -2080,6 +2081,7 @@ function binBreakdownHtml(itemId, physicalStock) {
           <th class="px-4 pt-2 pb-1 font-semibold">Status</th>
           <th class="px-4 pt-2 pb-1 font-semibold">Submitted Status</th>
           <th class="px-4 pt-2 pb-1 font-semibold">Reserve Qty / SO#</th>
+          <th class="px-4 pt-2 pb-1 font-semibold">Notes</th>
           <th class="px-4 pt-2 pb-1 font-semibold">Counter</th>
           <th class="px-4 pt-2 pb-1 font-semibold">Verifier</th>
         </tr>
@@ -2095,27 +2097,28 @@ function binBreakdownHtml(itemId, physicalStock) {
           <td></td>
           <td></td>
           <td></td>
+          <td></td>
         </tr>
       </tfoot>
     </table>
     </div>`;
 }
 
-// Counted tab only (not All Items) — the item's reference photos, shown above the bin breakdown
-// when a row is expanded, so a photo can be checked against what's actually on the shelf without
-// having to go find the item again in Item Search. Also where one gets added or replaced from —
-// not just a read-only view — since noticing a missing photo during a desk review is exactly when
-// it's most convenient to add one, without switching over to Edit Item.
+// Shown above the bin breakdown when a row is expanded on All Items, Counted, and Matched tabs so
+// reference photos can be checked, uploaded, or replaced right during desk review without switching
+// over to Edit Item.
 function countedPhotosHtml(r) {
   const slot = (label, kind, src) => `
-    <div>
+    <div class="flex flex-col gap-1">
       <div class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">${label}</div>
-      ${src ? `<img src="${esc(src)}" data-counted-photo-view="${kind}" data-counted-photo-view-id="${r.id}" class="mt-1 h-20 w-28 cursor-pointer rounded-lg border border-slate-200 object-cover hover:ring-2 hover:ring-teal-400">` : ''}
-      <input type="file" accept="image/*" data-counted-photo="${kind}" data-counted-photo-id="${r.id}"
-        class="mt-1 block w-28 text-[10px] file:mr-1 file:rounded file:border-0 file:bg-teal-50 file:px-1.5 file:py-1 file:text-[10px] file:font-medium file:text-teal-800 hover:file:bg-teal-100">
+      ${src ? `<img src="${esc(src)}" data-counted-photo-view="${kind}" data-counted-photo-view-id="${r.id}" class="h-20 w-28 cursor-pointer rounded-lg border border-slate-200 object-cover hover:ring-2 hover:ring-teal-400">` : '<div class="flex h-20 w-28 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white text-[11px] text-slate-400">No photo</div>'}
+      <label class="inline-flex w-28 cursor-pointer items-center justify-center rounded-md bg-teal-50 px-2 py-1 text-[11px] font-medium text-teal-800 ring-1 ring-inset ring-teal-200 hover:bg-teal-100">
+        ${src ? 'Replace photo' : 'Upload photo'}
+        <input type="file" accept="image/*" data-counted-photo="${kind}" data-counted-photo-id="${r.id}" class="sr-only">
+      </label>
     </div>`;
   return `
-    <div class="flex gap-4 border-t border-slate-100 bg-slate-50 px-4 py-2">
+    <div class="flex flex-wrap gap-4 border-t border-slate-100 bg-slate-50 px-4 py-2">
       ${slot('Box Photo', 'box', r.box_photo)}
       ${slot('Item Photo', 'item', r.item_photo)}
     </div>`;
@@ -2130,6 +2133,8 @@ async function onCountedPhotoChosen(input) {
     const dataUrl = await resizeImageFile(file);
     exec(`UPDATE items SET ${kind}_photo = ?, has_${kind}_photo = 1 WHERE id = ?`, [dataUrl, itemId]);
     await persist();
+    if (lastSyncError && !lastSyncError.isNetwork) throw lastSyncError;
+    toast(`${kind === 'box' ? 'Box' : 'Item'} photo saved`);
     render();
   } catch (ex) { toast(ex.message, 'error'); }
 }
@@ -2156,6 +2161,7 @@ function bindCountedPhotoEvents(tbodySel) {
     if (row?.src) openPhotoPreview(row.src);
   });
 }
+bindCountedPhotoEvents('#itemRows');
 bindCountedPhotoEvents('#countedRows');
 bindCountedPhotoEvents('#matchedRows');
 
@@ -2204,7 +2210,7 @@ function render(opts = {}) {
         <td class="px-4 py-2.5 font-medium ${r.active ? 'text-slate-800' : ''}">${esc(r.item_name)}</td>
         <td class="px-4 py-2.5 font-mono text-xs">${esc(r.sku)}</td>
         <td class="px-4 py-2.5 text-xs">${r.item_ref ? esc(r.item_ref) : '<span class="text-slate-300">—</span>'}</td>
-      </tr>${r.id === expandedItemId ? `<tr><td colspan="3" class="p-0">${binBreakdownHtml(r.id, r.physical_stock)}</td></tr>` : ''}`).join('');
+      </tr>${r.id === expandedItemId ? `<tr><td colspan="3" class="p-0">${countedPhotosHtml(r)}${binBreakdownHtml(r.id, r.physical_stock)}</td></tr>` : ''}`).join('');
     $('#itemList').innerHTML = wide ? '' : rows.map((r) => `
       <li><button type="button" data-open="${r.id}" class="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-slate-100 ${r.active ? '' : 'opacity-50'}">
         <span class="min-w-0 flex-1">
