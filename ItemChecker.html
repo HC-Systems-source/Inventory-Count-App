@@ -352,7 +352,10 @@
        TO COUNT / pending verifier or MISMATCH). Completed MATCH items live in the Matched tab. -->
   <section id="tab-counted" class="hidden">
     <div class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-200">
-      <input id="cSearch" type="search" placeholder="Search Item Name, SKU, ItemRef, Warehouse or Bin…" class="basis-full sm:basis-auto sm:min-w-[220px] sm:flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+      <input id="cSearch" type="search" placeholder="Search Item Name, SKU, ItemRef, Warehouse, Bin or Counter…" class="basis-full sm:basis-auto sm:min-w-[220px] sm:flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+      <select id="cCounter" aria-label="Filter by Counter" class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+        <option value="all">All counters</option>
+      </select>
       <span id="countedRowCount" class="ml-auto text-sm text-slate-500"></span>
     </div>
     <div class="overflow-x-auto rounded-xl bg-white shadow-sm ring-1 ring-slate-200">
@@ -362,6 +365,8 @@
             <th class="px-4 py-3">Item Name</th>
             <th class="px-4 py-3">SKU</th>
             <th class="px-4 py-3">ItemRef</th>
+            <th class="px-4 py-3">Bin Location</th>
+            <th class="px-4 py-3">Counter</th>
             <th class="px-4 py-3">Status</th>
           </tr>
         </thead>
@@ -1981,22 +1986,89 @@ function listItems() {
 // bin_counts row that still need Verifier sign-off or recount). Completed MATCH items are separated
 // into the "Matched" tab below so ongoing work is immediately visible.
 let countedSearch = '';
+let countedCounterFilter = 'all';
 let matchedSearch = '';
-function buildCountedWhere(searchText, matchOnly) {
+function buildCountedWhere(searchText, matchOnly, counterFilter = 'all') {
   const where = [
     'id IN (SELECT DISTINCT item_id FROM bin_counts WHERE counter_count IS NOT NULL)',
     matchOnly ? "status = 'MATCH'" : "status <> 'MATCH'",
   ], p = [];
   if (searchText) {
     const like = '%' + searchText.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
-    where.push(`(item_name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR item_ref LIKE ? ESCAPE '\\' OR warehouse LIKE ? ESCAPE '\\' OR bin_location LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM bin_counts bc WHERE bc.item_id = v_item_check.id AND (bc.warehouse LIKE ? ESCAPE '\\' OR bc.bin_location LIKE ? ESCAPE '\\')))`);
-    p.push(like, like, like, like, like, like, like);
+    where.push(`(item_name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR item_ref LIKE ? ESCAPE '\\' OR warehouse LIKE ? ESCAPE '\\' OR bin_location LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM bin_counts bc WHERE bc.item_id = v_item_check.id AND (bc.warehouse LIKE ? ESCAPE '\\' OR bc.bin_location LIKE ? ESCAPE '\\' OR bc.counter_name LIKE ? ESCAPE '\\')))`);
+    p.push(like, like, like, like, like, like, like, like);
+  }
+  if (!matchOnly && counterFilter && counterFilter !== 'all') {
+    if (counterFilter === '__blank__') {
+      where.push(`EXISTS (SELECT 1 FROM bin_counts bc WHERE bc.item_id = v_item_check.id AND bc.counter_count IS NOT NULL AND (bc.verifier_count IS NULL OR bc.counter_count <> bc.verifier_count) AND TRIM(COALESCE(bc.counter_name, '')) = '')`);
+    } else {
+      where.push(`EXISTS (SELECT 1 FROM bin_counts bc WHERE bc.item_id = v_item_check.id AND bc.counter_count IS NOT NULL AND (bc.verifier_count IS NULL OR bc.counter_count <> bc.verifier_count) AND LOWER(TRIM(COALESCE(bc.counter_name, ''))) = LOWER(?))`);
+      p.push(counterFilter);
+    }
   }
   return { where, p };
 }
+function getOngoingBinMetaByItem() {
+  const rows = query(`
+    SELECT item_id, bin_location, counter_name
+    FROM bin_counts
+    WHERE counter_count IS NOT NULL AND (verifier_count IS NULL OR counter_count <> verifier_count)
+    ORDER BY id`);
+  const map = new Map();
+  for (const r of rows) {
+    const id = Number(r.item_id);
+    if (!map.has(id)) map.set(id, { bins: new Set(), counters: new Set() });
+    const entry = map.get(id);
+    const bin = String(r.bin_location || '').trim();
+    const ctr = String(r.counter_name || '').trim();
+    if (bin) entry.bins.add(bin);
+    entry.counters.add(ctr || '(Blank / Web)');
+  }
+  return map;
+}
+function refreshCountedCounterOptions() {
+  const sel = $('#cCounter');
+  if (!sel) return;
+  const rows = query(`
+    SELECT DISTINCT TRIM(COALESCE(bc.counter_name, '')) AS name
+    FROM bin_counts bc
+    JOIN v_item_check v ON v.id = bc.item_id
+    WHERE bc.counter_count IS NOT NULL
+      AND v.status <> 'MATCH'
+      AND (bc.verifier_count IS NULL OR bc.counter_count <> bc.verifier_count)
+    ORDER BY name COLLATE NOCASE`);
+  const opts = [];
+  let hasBlank = false;
+  for (const r of rows) {
+    if (!r.name) hasBlank = true;
+    else opts.push(r.name);
+  }
+  const current = countedCounterFilter;
+  const stillValid = current === 'all'
+    || (current === '__blank__' && hasBlank)
+    || opts.some((n) => n.toLowerCase() === current.toLowerCase());
+  const nextVal = stillValid ? current : 'all';
+  const html = [
+    '<option value="all">All counters</option>',
+    ...opts.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`),
+    ...(hasBlank ? ['<option value="__blank__">(Blank / Web)</option>'] : []),
+  ].join('');
+  if (sel.innerHTML !== html) sel.innerHTML = html;
+  sel.value = nextVal;
+  countedCounterFilter = nextVal;
+}
 function listCountedItems() {
-  const { where, p } = buildCountedWhere(countedSearch, false);
-  return query(`SELECT * FROM v_item_check WHERE ${where.join(' AND ')} ORDER BY CASE status WHEN 'MISMATCH' THEN 0 ELSE 1 END, item_name COLLATE NOCASE`, p);
+  const { where, p } = buildCountedWhere(countedSearch, false, countedCounterFilter);
+  const items = query(`SELECT * FROM v_item_check WHERE ${where.join(' AND ')} ORDER BY CASE status WHEN 'MISMATCH' THEN 0 ELSE 1 END, item_name COLLATE NOCASE`, p);
+  const meta = getOngoingBinMetaByItem();
+  return items.map((r) => {
+    const m = meta.get(Number(r.id));
+    return {
+      ...r,
+      ongoing_bins: m && m.bins.size ? [...m.bins].join(', ') : (r.bin_location || ''),
+      ongoing_counters: m && m.counters.size ? [...m.counters].join(', ') : '',
+    };
+  });
 }
 function listMatchedItems() {
   const { where, p } = buildCountedWhere(matchedSearch, true);
@@ -2340,9 +2412,11 @@ function render(opts = {}) {
   const renderCountedSection = ({
     tabSel, rows: allRows, limit, countSel, tableSel, listSel, tbodySel,
     loadMoreWrapSel, loadMoreBtnSel, emptySel, searchText, emptyDefaultText, emptySearchText,
+    showCountColumns = false,
   }) => {
     if ($(tabSel).classList.contains('hidden')) return;
     const rows = allRows.slice(0, limit);
+    const colSpan = showCountColumns ? 6 : 4;
     $(countSel).textContent = allRows.length > rows.length
       ? `Showing ${fmt(rows.length)} of ${fmt(allRows.length)}`
       : `Showing ${fmt(rows.length)}`;
@@ -2354,13 +2428,16 @@ function render(opts = {}) {
         <td class="px-4 py-2.5 font-medium ${r.active ? 'text-slate-800' : ''}">${esc(r.item_name)}</td>
         <td class="px-4 py-2.5 font-mono text-xs">${esc(r.sku)}</td>
         <td class="px-4 py-2.5 text-xs">${r.item_ref ? esc(r.item_ref) : '<span class="text-slate-300">—</span>'}</td>
+        ${showCountColumns ? `<td class="px-4 py-2.5 text-xs text-slate-700">${r.ongoing_bins ? esc(r.ongoing_bins) : '<span class="text-slate-300">—</span>'}</td>
+        <td class="px-4 py-2.5 text-xs text-slate-700">${r.ongoing_counters ? esc(r.ongoing_counters) : '<span class="text-slate-300">—</span>'}</td>` : ''}
         <td class="px-4 py-2.5">${badge(r.status)}</td>
-      </tr>${r.id === expandedItemId ? `<tr><td colspan="4" class="p-0">${countedPhotosHtml(r)}${binBreakdownHtml(r.id, r.physical_stock)}</td></tr>` : ''}`).join('');
+      </tr>${r.id === expandedItemId ? `<tr><td colspan="${colSpan}" class="p-0">${countedPhotosHtml(r)}${binBreakdownHtml(r.id, r.physical_stock)}</td></tr>` : ''}`).join('');
     $(listSel).innerHTML = wide ? '' : rows.map((r) => `
       <li><button type="button" data-open="${r.id}" class="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-slate-100 ${r.active ? '' : 'opacity-50'}">
         <span class="min-w-0 flex-1">
           <span class="line-clamp-2 block font-medium text-slate-800">${esc(r.item_name)}</span>
           <span class="mt-0.5 block break-all font-mono text-xs text-slate-500">${esc(r.sku)}</span>
+          ${showCountColumns && (r.ongoing_bins || r.ongoing_counters) ? `<span class="mt-0.5 block text-xs text-slate-500">${r.ongoing_bins ? `Bin: ${esc(r.ongoing_bins)}` : ''}${r.ongoing_bins && r.ongoing_counters ? ' · ' : ''}${r.ongoing_counters ? `Counter: ${esc(r.ongoing_counters)}` : ''}</span>` : ''}
           <span class="mt-1 block">${badge(r.status)}</span>
         </span>
         <span class="text-xl text-slate-300">›</span>
@@ -2379,6 +2456,7 @@ function render(opts = {}) {
   };
 
   if (!$('#tab-counted').classList.contains('hidden')) {
+    refreshCountedCounterOptions();
     renderCountedSection({
       tabSel: '#tab-counted',
       rows: listCountedItems(),
@@ -2390,9 +2468,10 @@ function render(opts = {}) {
       loadMoreWrapSel: '#countedLoadMoreWrap',
       loadMoreBtnSel: '#btnCountedLoadMore',
       emptySel: '#countedEmptyState',
-      searchText: countedSearch,
-      emptySearchText: 'No ongoing counts match the search.',
+      searchText: countedSearch || (countedCounterFilter !== 'all' ? countedCounterFilter : ''),
+      emptySearchText: 'No ongoing counts match the current filters.',
       emptyDefaultText: 'No ongoing counts — items waiting for Verifier or with a mismatch show up here. Completed items are in Matched.',
+      showCountColumns: true,
     });
   }
 
@@ -2837,6 +2916,11 @@ $('#cSearch').addEventListener('input', (e) => {
   countedLimit = ALL_ITEMS_PAGE_SIZE;
   clearTimeout(countedSearchTimer);
   countedSearchTimer = setTimeout(() => render(), 150);
+});
+$('#cCounter').addEventListener('change', (e) => {
+  countedCounterFilter = e.target.value;
+  countedLimit = ALL_ITEMS_PAGE_SIZE;
+  render();
 });
 $('#mSearch').addEventListener('input', (e) => {
   matchedSearch = e.target.value.trim();
