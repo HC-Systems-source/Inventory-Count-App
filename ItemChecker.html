@@ -2551,7 +2551,7 @@ $('#confirmOk').addEventListener('click', () => {
 });
 
 // ---------- Add / Edit ----------
-// Item Name and SKU are read-only on a saved item. Counting (Counter/Verifier per bin) happens only
+// Item Name is read-only on a saved item; SKU stays editable (checked for uniqueness case-insensitively). Counting (Counter/Verifier per bin) happens only
 // through the Item Search card's Bin Counts list, never through this form.
 let editingId = null;
 const form = $('#itemForm');
@@ -2654,8 +2654,9 @@ function openItemForm(id = null) {
   const r = id ? query('SELECT * FROM items WHERE id = ?', [id])[0] : null;
   if (id && !r) return;
   $('#itemModalTitle').textContent = r ? 'Edit Item' : 'Add Item';
-  form.item_name.readOnly = form.sku.readOnly = !!r;
-  $$('#itemForm .req').forEach((s) => s.classList.toggle('hidden', !!r));
+  form.item_name.readOnly = !!r;
+  form.sku.readOnly = false;
+  $$('#itemForm .req').forEach((s) => s.classList.toggle('hidden', !!r && s.closest('label')?.contains(form.item_name)));
   if (r) {
     form.item_name.value = r.item_name;
     form.sku.value = r.sku;
@@ -2704,6 +2705,9 @@ form.addEventListener('submit', async (e) => {
     const active = form.active.checked ? 1 : 0;
     const isEdit = !!editingId;
     if (isEdit) {
+      if (!sku) throw new Error('SKU is required.');
+      const dup = findSku(sku, editingId);
+      if (dup) throw new Error(`SKU "${dup.sku}" already exists (${dup.item_name}). SKUs are not case-sensitive.`);
       const existing = query('SELECT box_photo, item_photo, has_box_photo, has_item_photo FROM items WHERE id = ?', [editingId])[0];
       // Append newly uploaded photos via /api/item-photos when the item already has one, so editing
       // an item never overwrites an earlier entry's photo.
@@ -2713,8 +2717,8 @@ form.addEventListener('submit', async (e) => {
       const nextItemPhoto = appendItem ? existing.item_photo : formItemPhoto;
       const hasBox = appendBox ? 1 : (formBoxPhotoTouched ? (formBoxPhoto !== null ? 1 : 0) : existing.has_box_photo);
       const hasItem = appendItem ? 1 : (formItemPhotoTouched ? (formItemPhoto !== null ? 1 : 0) : existing.has_item_photo);
-      exec('UPDATE items SET item_ref=?, warehouse=?, category=?, bin_location=?, active=?, notes=?, box_photo=?, item_photo=?, has_box_photo=?, has_item_photo=? WHERE id=?',
-        [ref, wh, category, bin, active, notes, nextBoxPhoto, nextItemPhoto, hasBox, hasItem, editingId]);
+      exec('UPDATE items SET sku=?, item_ref=?, warehouse=?, category=?, bin_location=?, active=?, notes=?, box_photo=?, item_photo=?, has_box_photo=?, has_item_photo=? WHERE id=?',
+        [sku, ref, wh, category, bin, active, notes, nextBoxPhoto, nextItemPhoto, hasBox, hasItem, editingId]);
       if (appendBox) await appendPhotoToServer(editingId, 'box', formBoxPhoto, null);
       if (appendItem) await appendPhotoToServer(editingId, 'item', formItemPhoto, null);
     } else {
