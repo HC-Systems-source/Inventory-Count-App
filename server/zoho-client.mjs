@@ -119,6 +119,22 @@ export function createZohoClient(env = process.env) {
     return list.find((i) => String(i.sku || '').trim().toLowerCase() === s.toLowerCase()) || null;
   }
 
+  async function listItemStorages(locationId, itemId) {
+    const out = [];
+    let page = 1, hasMore = true;
+    while (hasMore) {
+      const r = await call(
+        `/inventory/v1/storagelocations?location_id=${locationId}&item_id=${itemId}&per_page=200&page=${page}`);
+      for (const s of (r.storage_locations || [])) {
+        const qty = Number(s.balance_quantity || 0);
+        if (qty > 0) out.push({ storage_id: s.storage_id, name: s.name, qty });
+      }
+      hasMore = Boolean(r.page_context?.has_more_page);
+      page += 1;
+    }
+    return out;
+  }
+
   async function enableBinTracking(zohoItemId) {
     return call(`/inventory/v1/items/${zohoItemId}`, {
       method: 'PUT',
@@ -140,6 +156,6 @@ export function createZohoClient(env = process.env) {
 
   return {
     call, resolveLocationId, resolveStorageId, resolveZoneId, createStorageLocation,
-    resolveOrCreateStorage, findItemBySku, enableBinTracking, pushOpeningStock,
+    resolveOrCreateStorage, findItemBySku, listItemStorages, enableBinTracking, pushOpeningStock,
   };
 }

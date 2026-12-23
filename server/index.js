@@ -515,22 +515,32 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
     });
   }
   const commit = req.body?.commit === true;
+  const rawWh = String(req.body?.warehouse || '').trim();
+  const targetWarehouse = rawWh && rawWh.toUpperCase() !== 'ALL' ? rawWh : '';
+  if (targetWarehouse && !VALID_CYCLE_WAREHOUSES.has(targetWarehouse)) {
+    return res.status(400).json({ error: `Invalid warehouse "${targetWarehouse}". Must be one of: ${[...VALID_CYCLE_WAREHOUSES].join(', ')}.` });
+  }
   try {
     // Strictly scoped to `mode = 'opening_stock'` sessions so Cycle/EOM counts can never leak into
-    // an Opening Stock push.
+    // an Opening Stock push. When `targetWarehouse` is provided, filter rows strictly to that warehouse
+    // so mismatches in another warehouse never block uploading the selected warehouse.
+    const whParams = targetWarehouse ? [targetWarehouse] : [];
+    const whFilterSql = targetWarehouse
+      ? `and lower(trim(coalesce(nullif(bc.warehouse, ''), i.warehouse))) = lower($1)`
+      : '';
     const { rows } = await pool.query(`
       select i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
              i.zoho_check_status, i.zoho_check_name,
              json_agg(json_build_object('warehouse', bc.warehouse, 'bin_location', bc.bin_location, 'counter_count', bc.counter_count, 'verifier_count', bc.verifier_count) order by bc.id) as bins
       from items i
-      join bin_counts bc on bc.item_id = i.id and bc.submitted = 1
+      join bin_counts bc on bc.item_id = i.id and bc.submitted = 1 ${whFilterSql}
       join count_sessions cs on cs.id = bc.session_id and cs.mode = 'opening_stock'
       group by i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
                i.zoho_check_status, i.zoho_check_name
       order by i.item_name
-    `);
+    `, whParams);
 
-    const result = { synced: [], mismatched: [], manual: [], skipped: [], failed: [] };
+    const result = { synced: [], mismatched: [], manual: [], skipped: [], failed: [], warehouse: targetWarehouse || 'ALL' };
     const zoho = createZohoClient();
     const needsCheck = [];
 
@@ -559,10 +569,10 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
       try {
         const zItem = await zoho.findItemBySku(item.sku);
         if (!zItem) { result.skipped.push({ ...tag, reason: 'SKU not found in Zoho.' }); continue; }
+        const zDetail = (await zoho.call(`/inventory/v1/items/${zItem.item_id}`)).item || zItem;
 
         // Group Opening Stock rows by each row's warehouse (falling back to item.warehouse) so
-        // an item physically stocked across Baesa, Banawe, and/or binless Speaker pushes every
-        // warehouse cleanly in one multi-location Zoho payload, and duplicate bin rows sum cleanly.
+        // duplicate bin rows sum cleanly per warehouse.
         const byWh = new Map();
         for (const b of item.bins) {
           const wh = String(b.warehouse || item.warehouse || '').trim();
@@ -570,7 +580,7 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
           byWh.get(wh).push(b);
         }
 
-        const zohoRate = Number(zItem.purchase_rate) || 0;
+        const zohoRate = Number(zDetail.purchase_rate || zItem.purchase_rate) || 0;
         const rate = zohoRate > 0 ? zohoRate : 1;
         const locationPayloads = [];
         const allNewBins = [];
@@ -625,8 +635,40 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
           continue;
         }
 
-        const needsEnableBinTracking = !zItem.is_storage_location_enabled;
-        const pushedTotal = locationPayloads.reduce((sum, l) => sum + l.initialStock, 0);
+        // CRITICAL: Zoho PUT /variants/{id}/openingstock replaces the ENTIRE locations[] list and
+        // zeroes out any omitted location. Preserve every OTHER location in Zoho that already has
+        // initial_stock > 0 (including its live bin balances) so separate per-warehouse uploads
+        // never wipe previously uploaded warehouses.
+        const touchedLocIds = new Set(locationPayloads.map((l) => String(l.locationId)));
+        const preservedWarehouses = [];
+        for (const loc of (zDetail.locations || [])) {
+          const otherLocId = String(loc.location_id || '');
+          const otherInit = Number(loc.initial_stock || 0);
+          if (!otherLocId || touchedLocIds.has(otherLocId) || otherInit <= 0) continue;
+          const otherName = String(loc.location_name || otherLocId);
+          const otherRate = Number(loc.initial_stock_rate) > 0 ? Number(loc.initial_stock_rate) : rate;
+          let otherStorages = [];
+          if (warehouseHasBins(otherName) && zDetail.is_storage_location_enabled) {
+            const liveBins = await zoho.listItemStorages(otherLocId, zItem.item_id);
+            const binSum = liveBins.reduce((s, b) => s + Number(b.qty || 0), 0);
+            if (binSum !== otherInit) {
+              throw new Error(`Cannot safely preserve ${otherName} (initial stock ${otherInit} ≠ current bin sum ${binSum}) — verify stock in Zoho before pushing ${targetWarehouse || 'this item'}.`);
+            }
+            otherStorages = liveBins.map((b) => ({ storage_id: b.storage_id, in_quantity: String(b.qty) }));
+          }
+          locationPayloads.push({
+            locationId: otherLocId,
+            warehouse: otherName,
+            initialStock: otherInit,
+            rate: otherRate,
+            storages: otherStorages,
+          });
+          preservedWarehouses.push({ warehouse: otherName, qty: otherInit });
+        }
+
+        const needsEnableBinTracking = !zDetail.is_storage_location_enabled;
+        const pushedWarehouses = locationPayloads.filter((l) => touchedLocIds.has(String(l.locationId)));
+        const pushedTotal = pushedWarehouses.reduce((sum, l) => sum + l.initialStock, 0);
         if (commit) {
           if (needsEnableBinTracking) {
             await zoho.enableBinTracking(zItem.item_id);
@@ -636,7 +678,8 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
         result.synced.push({
           ...tag,
           qty: pushedTotal,
-          warehouses: locationPayloads.map((l) => ({ warehouse: l.warehouse, qty: l.initialStock })),
+          warehouses: pushedWarehouses.map((l) => ({ warehouse: l.warehouse, qty: l.initialStock })),
+          preservedWarehouses,
           placeholderRate: zohoRate <= 0,
           binTrackingAutoEnabled: needsEnableBinTracking,
           newBins: allNewBins,

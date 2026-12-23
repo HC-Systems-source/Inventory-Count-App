@@ -595,12 +595,20 @@
 <!-- Zoho Opening Balance preview -->
 <div id="zohoPreviewModal" class="modal-bg fixed inset-0 z-40 hidden items-center justify-center p-4">
   <div class="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-xl bg-white shadow-xl">
-    <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
       <div>
         <h2 class="text-lg font-semibold">Zoho Opening Balance preview</h2>
         <p id="zohoPreviewSummary" class="text-sm text-slate-500"></p>
       </div>
-      <button type="button" data-close aria-label="Close" class="-mr-2 rounded-lg px-2 text-2xl leading-none text-slate-400 hover:bg-slate-100">×</button>
+      <div class="flex items-center gap-2">
+        <select id="zohoPreviewWarehouse" aria-label="Filter CSV by Warehouse" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-800 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+          <option value="ALL">All warehouses</option>
+          <option value="HC WH3 BAESA">HC WH3 BAESA</option>
+          <option value="HC WH1 BANAWE">HC WH1 BANAWE</option>
+          <option value="HC WH2 SPEAKER">HC WH2 SPEAKER</option>
+        </select>
+        <button type="button" data-close aria-label="Close" class="rounded-lg px-2 text-2xl leading-none text-slate-400 hover:bg-slate-100">×</button>
+      </div>
     </div>
     <div class="flex-1 overflow-auto px-5 py-3">
       <table class="w-full text-left text-sm">
@@ -633,12 +641,20 @@
      the "Push to Zoho" button below does a real, live write. -->
 <div id="openingStockModal" class="modal-bg fixed inset-0 z-40 hidden items-center justify-center p-4">
   <div class="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-xl bg-white shadow-xl">
-    <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
       <div>
         <h2 class="text-lg font-semibold">Create Opening Stock (Zoho)</h2>
-        <p id="osSummary" class="text-sm text-slate-500">Checking…</p>
+        <p id="osSummary" class="text-sm text-slate-500">Select a warehouse to preview.</p>
       </div>
-      <button type="button" data-close aria-label="Close" class="-mr-2 rounded-lg px-2 text-2xl leading-none text-slate-400 hover:bg-slate-100">×</button>
+      <div class="flex items-center gap-2">
+        <select id="osWarehouse" aria-label="Select Warehouse to Upload" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-800 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+          <option value="HC WH3 BAESA">HC WH3 BAESA</option>
+          <option value="HC WH1 BANAWE">HC WH1 BANAWE</option>
+          <option value="HC WH2 SPEAKER">HC WH2 SPEAKER</option>
+          <option value="ALL">All warehouses (combined)</option>
+        </select>
+        <button type="button" data-close aria-label="Close" class="rounded-lg px-2 text-2xl leading-none text-slate-400 hover:bg-slate-100">×</button>
+      </div>
     </div>
     <div id="osBody" class="flex-1 space-y-4 overflow-auto px-5 py-3 text-sm"></div>
     <div class="flex items-center justify-between gap-3 border-t border-slate-100 px-5 py-3">
@@ -3819,10 +3835,12 @@ function itemsSheet(rows, boolActive) {
 const ZOHO_OB_HEADERS = ['Item Name', 'SKU', 'Opening Stock', 'Opening Stock Value', 'TrackSerialNumber',
   'Track Batches', 'Enable Bin Tracking', 'Location Name', 'Batch Reference#', 'Manufacturer Batch#',
   'Manufactured Date', 'Expiry Date', 'Quantity In', 'Bin Name', 'Bin Quantity', 'Serial Numbers'];
-function zohoOpeningBalanceRows() {
+function zohoOpeningBalanceRows(warehouseFilter = 'ALL') {
   // Matches /api/create-opening-stock: only submitted, Counter=Verifier matched, non-manual items.
   // "Reserved for SO" stock still counts as Opening Stock unchanged. For binless warehouses
   // (HC WH2 SPEAKER), collapse multiple count rows into a single warehouse-level row per SKU.
+  const wh = warehouseFilter && warehouseFilter !== 'ALL' ? warehouseFilter : '';
+  const whereWh = wh ? `AND LOWER(TRIM(COALESCE(NULLIF(bc.warehouse, ''), i.warehouse))) = LOWER(?)` : '';
   const raw = query(`SELECT i.item_name, i.sku, COALESCE(NULLIF(bc.warehouse, ''), i.warehouse) AS warehouse, i.physical_stock, bc.bin_location, bc.verifier_count, bc.commitment_type, bc.commitment_qty
                      FROM bin_counts bc JOIN items i ON i.id = bc.item_id
                      WHERE bc.submitted = 1
@@ -3830,29 +3848,39 @@ function zohoOpeningBalanceRows() {
                        AND bc.verifier_count IS NOT NULL
                        AND bc.counter_count = bc.verifier_count
                        AND i.source <> 'manual'
-                     ORDER BY i.item_name COLLATE NOCASE, i.sku, bc.bin_location`);
+                       ${whereWh}
+                     ORDER BY i.item_name COLLATE NOCASE, i.sku, bc.bin_location`, wh ? [wh] : []);
+  const whTotals = new Map();
+  if (wh) {
+    for (const r of raw) {
+      const k = `${String(r.sku).toLowerCase()}|${String(r.warehouse).toLowerCase()}`;
+      whTotals.set(k, (whTotals.get(k) || 0) + Number(r.verifier_count || 0));
+    }
+  }
   const out = [];
   const binlessSeen = new Map();
   for (const r of raw) {
+    const skuWhKey = `${String(r.sku).toLowerCase()}|${String(r.warehouse).toLowerCase()}`;
+    const totalForRow = wh ? (whTotals.get(skuWhKey) ?? Number(r.verifier_count || 0)) : r.physical_stock;
     if (!warehouseHasBins(r.warehouse)) {
-      const k = `${String(r.sku).toLowerCase()}|${String(r.warehouse).toLowerCase()}`;
-      const existing = binlessSeen.get(k);
+      const existing = binlessSeen.get(skuWhKey);
       if (existing) {
         existing.verifier_count += Number(r.verifier_count || 0);
       } else {
-        const copy = { ...r, bin_location: '', verifier_count: Number(r.verifier_count || 0) };
-        binlessSeen.set(k, copy);
+        const copy = { ...r, physical_stock: totalForRow, bin_location: '', verifier_count: Number(r.verifier_count || 0) };
+        binlessSeen.set(skuWhKey, copy);
         out.push(copy);
       }
     } else {
-      out.push(r);
+      out.push({ ...r, physical_stock: totalForRow });
     }
   }
   return out;
 }
 function exportZohoOpeningBalance() {
-  const rows = zohoOpeningBalanceRows();
-  if (!rows.length) { toast('No submitted bin counts to export yet.', 'error'); return; }
+  const wh = $('#zohoPreviewWarehouse')?.value || 'ALL';
+  const rows = zohoOpeningBalanceRows(wh);
+  if (!rows.length) { toast(wh === 'ALL' ? 'No submitted bin counts to export yet.' : `No submitted matched counts for ${wh}.`, 'error'); return; }
   // Opening Stock Value is left blank — we don't track unit cost, so Zoho fills it in from the
   // item's own Purchase Price during import.
   const aoa = [ZOHO_OB_HEADERS, ...rows.map((r) => {
@@ -3862,19 +3890,22 @@ function exportZohoOpeningBalance() {
       hasBins ? r.bin_location : '', hasBins ? r.verifier_count : '', ''];
   })];
   const csv = XLSX.utils.sheet_to_csv(XLSX.utils.aoa_to_sheet(aoa));
-  download(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), `Zoho_OpeningBalance_${today()}.csv`);
-  toast(`Exported ${fmt(rows.length)} bin rows for Zoho`);
+  const whSuffix = wh !== 'ALL' ? `_${wh.replace(/[^a-z0-9]+/gi, '-')}` : '';
+  download(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), `Zoho_OpeningBalance${whSuffix}_${today()}.csv`);
+  toast(`Exported ${fmt(rows.length)} bin rows for Zoho${wh !== 'ALL' ? ` (${wh})` : ''}`);
 }
-function openZohoPreview() {
-  const s = currentSessionObj();
-  if (ONLINE && s && s.mode !== 'opening_stock') {
-    toast('Switch to the Opening Stock session to export Zoho Opening Balance CSV — Cycle/EOM sessions use Generate Inventory Adjustment.', 'warn');
-    return;
+function renderZohoPreviewRows() {
+  const wh = $('#zohoPreviewWarehouse')?.value || 'ALL';
+  const rows = zohoOpeningBalanceRows(wh);
+  if (!rows.length) {
+    $('#zohoPreviewSummary').textContent = wh === 'ALL' ? 'No submitted matched counts yet.' : `No submitted matched counts for ${wh}.`;
+    $('#zohoPreviewBody').innerHTML = '';
+    $('#zohoPreviewDownload').disabled = true;
+    return false;
   }
-  const rows = zohoOpeningBalanceRows();
-  if (!rows.length) { toast('No submitted bin counts to export yet.', 'error'); return; }
+  $('#zohoPreviewDownload').disabled = false;
   const itemCount = new Set(rows.map((r) => r.sku)).size;
-  $('#zohoPreviewSummary').textContent = `${fmt(itemCount)} item${itemCount === 1 ? '' : 's'}, ${fmt(rows.length)} bin row${rows.length === 1 ? '' : 's'}`;
+  $('#zohoPreviewSummary').textContent = `${wh === 'ALL' ? 'All warehouses' : wh} · ${fmt(itemCount)} item${itemCount === 1 ? '' : 's'}, ${fmt(rows.length)} row${rows.length === 1 ? '' : 's'}`;
   $('#zohoPreviewBody').innerHTML = rows.map((r) => `
     <tr class="border-b border-slate-100">
       <td class="px-3 py-1.5">${esc(r.item_name)}</td>
@@ -3884,16 +3915,30 @@ function openZohoPreview() {
       <td class="px-3 py-1.5">${esc(r.bin_location)}</td>
       <td class="px-3 py-1.5 text-right">${fmt(r.verifier_count)}</td>
     </tr>`).join('');
+  return true;
+}
+function openZohoPreview() {
+  const s = currentSessionObj();
+  if (ONLINE && s && s.mode !== 'opening_stock') {
+    toast('Switch to the Opening Stock session to export Zoho Opening Balance CSV — Cycle/EOM sessions use Generate Inventory Adjustment.', 'warn');
+    return;
+  }
+  if (!zohoOpeningBalanceRows('ALL').length) { toast('No submitted bin counts to export yet.', 'error'); return; }
+  if ($('#zohoPreviewWarehouse')) $('#zohoPreviewWarehouse').value = 'ALL';
+  renderZohoPreviewRows();
   openModal('#zohoPreviewModal');
 }
+$('#zohoPreviewWarehouse')?.addEventListener('change', renderZohoPreviewRows);
 $('#zohoPreviewDownload').addEventListener('click', () => { exportZohoOpeningBalance(); closeModal('#zohoPreviewModal'); });
 
 // ---------- Create Opening Stock (Zoho API) ----------
 // Server-side equivalent of zoho-sync.mjs, triggered from the web app instead of a terminal.
-// commit=false asks the server to do every Zoho lookup but skip the actual write, so this can
-// show an accurate preview before "Push to Zoho" below does a real, live write to Zoho.
-async function fetchOpeningStockPreview(commit) {
-  return apiFetch('/api/create-opening-stock', { method: 'POST', body: JSON.stringify({ commit }) });
+// Supports per-warehouse uploads while preserving other warehouses' existing Zoho opening stock.
+async function fetchOpeningStockPreview(commit, warehouse = 'ALL') {
+  return apiFetch('/api/create-opening-stock', {
+    method: 'POST',
+    body: JSON.stringify({ commit, warehouse: warehouse === 'ALL' ? '' : warehouse }),
+  });
 }
 function openingStockSection(title, rows, renderRow) {
   if (!rows.length) return '';
@@ -3903,7 +3948,8 @@ function openingStockSection(title, rows, renderRow) {
   </div>`;
 }
 function renderOpeningStockResult(result) {
-  const parts = [`${fmt(result.synced.length)} item${result.synced.length === 1 ? '' : 's'} ${result.committed ? 'pushed to Zoho' : 'ready to push'}`];
+  const whLabel = result.warehouse && result.warehouse !== 'ALL' ? result.warehouse : 'All warehouses';
+  const parts = [`${whLabel}: ${fmt(result.synced.length)} item${result.synced.length === 1 ? '' : 's'} ${result.committed ? 'pushed to Zoho' : 'ready to push'}`];
   if (result.mismatched.length) parts.push(`${fmt(result.mismatched.length)} mismatched — excluded`);
   if (result.manual.length) parts.push(`${fmt(result.manual.length)} manual — excluded`);
   if (result.skipped.length) parts.push(`${fmt(result.skipped.length)} skipped`);
@@ -3911,7 +3957,15 @@ function renderOpeningStockResult(result) {
   $('#osSummary').textContent = parts.join(' · ');
 
   const body = [
-    openingStockSection(result.committed ? 'Pushed' : 'Ready to push', result.synced, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — qty ${fmt(r.qty)}${r.placeholderRate ? ' <span class="text-amber-600">(no Purchase Price in Zoho — used placeholder rate 1.00)</span>' : ''}${r.binTrackingAutoEnabled ? `<br><span class="text-teal-700">${result.committed ? 'Enabled Bin Tracking in Zoho' : 'Will auto-enable Bin Tracking in Zoho'}</span>` : ''}${r.newBins?.length ? `<br><span class="text-amber-600">${result.committed ? 'Created' : 'Will create'} ${r.newBins.length} new bin${r.newBins.length === 1 ? '' : 's'} in Zoho: ${r.newBins.map((n) => `${esc(n.bin)} (${esc(n.zone)} zone)`).join(', ')}</span>` : ''}</li>`),
+    openingStockSection(result.committed ? 'Pushed' : 'Ready to push', result.synced, (r) => {
+      const whBreakdown = Array.isArray(r.warehouses) && r.warehouses.length
+        ? r.warehouses.map((w) => `${esc(w.warehouse)}: ${fmt(w.qty)}`).join(', ')
+        : `qty ${fmt(r.qty)}`;
+      const preserved = Array.isArray(r.preservedWarehouses) && r.preservedWarehouses.length
+        ? `<br><span class="text-slate-500">Preserved in Zoho: ${r.preservedWarehouses.map((w) => `${esc(w.warehouse)} (${fmt(w.qty)})`).join(', ')}</span>`
+        : '';
+      return `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${whBreakdown}${preserved}${r.placeholderRate ? ' <span class="text-amber-600">(no Purchase Price in Zoho — used placeholder rate 1.00)</span>' : ''}${r.binTrackingAutoEnabled ? `<br><span class="text-teal-700">${result.committed ? 'Enabled Bin Tracking in Zoho' : 'Will auto-enable Bin Tracking in Zoho'}</span>` : ''}${r.newBins?.length ? `<br><span class="text-amber-600">${result.committed ? 'Created' : 'Will create'} ${r.newBins.length} new bin${r.newBins.length === 1 ? '' : 's'} in Zoho: ${r.newBins.map((n) => `${esc(n.bin)} (${esc(n.zone)} zone)`).join(', ')}</span>` : ''}</li>`;
+    }),
     openingStockSection('Mismatched — excluded', result.mismatched, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${r.bins.map((b) => `${esc(b.bin_location)}: Counter ${b.counter_count ?? '—'} / Verifier ${b.verifier_count ?? '—'}`).join(', ')}</li>`),
     openingStockSection('Manual items — excluded, review before handling in Zoho', result.manual, (r) => {
       // Never auto-pushed — whoever typed this in read the SKU/name off a box, not off Zoho itself,
@@ -3930,25 +3984,39 @@ function renderOpeningStockResult(result) {
     openingStockSection('Skipped', result.skipped, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${esc(r.reason)}</li>`),
     openingStockSection('Failed', result.failed, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${esc(r.error)}</li>`),
   ].join('');
-  $('#osBody').innerHTML = body || '<p class="text-slate-500">Nothing to sync — no submitted, matched, non-manual items found.</p>';
+  $('#osBody').innerHTML = body || `<p class="text-slate-500">Nothing to sync for ${esc(whLabel)} — no submitted, matched, non-manual items found.</p>`;
 }
 let lastOpeningStockPreview = null; // the dry-run result the Push button's confirmation is based on
-async function openCreateOpeningStock() {
-  $('#osSummary').textContent = 'Checking…';
+let osPreviewSeq = 0;
+async function loadOpeningStockPreview() {
+  const wh = $('#osWarehouse')?.value || 'HC WH3 BAESA';
+  const seq = ++osPreviewSeq;
+  $('#osSummary').textContent = `Checking ${wh === 'ALL' ? 'all warehouses' : wh}…`;
   $('#osBody').innerHTML = '';
   $('#osPushBtn').disabled = true;
-  $('#osPushBtn').textContent = 'Push to Zoho';
+  $('#osPushBtn').textContent = wh === 'ALL' ? 'Push All to Zoho' : `Push ${wh} to Zoho`;
   lastOpeningStockPreview = null;
-  openModal('#openingStockModal');
   try {
-    const result = await fetchOpeningStockPreview(false);
+    const result = await fetchOpeningStockPreview(false, wh);
+    if (seq !== osPreviewSeq) return;
     lastOpeningStockPreview = result;
     renderOpeningStockResult(result);
     $('#osPushBtn').disabled = result.synced.length === 0;
   } catch (ex) {
+    if (seq !== osPreviewSeq) return;
     $('#osSummary').textContent = `Could not check: ${ex.message}`;
   }
 }
+async function openCreateOpeningStock() {
+  if ($('#osWarehouse')) {
+    const present = query(`SELECT DISTINCT COALESCE(NULLIF(bc.warehouse, ''), i.warehouse) AS wh FROM bin_counts bc JOIN items i ON i.id = bc.item_id WHERE bc.submitted = 1`);
+    const firstValid = present.map((r) => String(r.wh || '').trim()).find((w) => KNOWN_WAREHOUSES.includes(w));
+    $('#osWarehouse').value = firstValid || 'HC WH3 BAESA';
+  }
+  openModal('#openingStockModal');
+  await loadOpeningStockPreview();
+}
+$('#osWarehouse')?.addEventListener('change', loadOpeningStockPreview);
 $('#btnCreateOpeningStock').addEventListener('click', openCreateOpeningStock);
 $('#osBody').addEventListener('click', async (ev) => {
   const btn = ev.target.closest('[data-recheck-manual]');
@@ -3957,37 +4025,40 @@ $('#osBody').addEventListener('click', async (ev) => {
   btn.textContent = 'Rechecking…';
   try {
     await apiFetch('/api/recheck-manual-item', { method: 'POST', body: JSON.stringify({ id: Number(btn.dataset.recheckManual) }) });
-    const result = await fetchOpeningStockPreview(false);
-    lastOpeningStockPreview = result;
-    renderOpeningStockResult(result);
-    $('#osPushBtn').disabled = result.synced.length === 0;
+    await loadOpeningStockPreview();
   } catch (ex) {
     toast(`Could not recheck: ${ex.message}`, 'error');
   }
 });
 async function pushOpeningStockToZoho() {
+  const wh = $('#osWarehouse')?.value || 'ALL';
+  const whLabel = wh === 'ALL' ? 'all warehouses' : wh;
   $('#osPushBtn').disabled = true;
   $('#osPushBtn').textContent = 'Pushing…';
   try {
-    const result = await fetchOpeningStockPreview(true);
+    const result = await fetchOpeningStockPreview(true, wh);
     renderOpeningStockResult(result);
     $('#osPushBtn').textContent = 'Done';
-    toast(`Pushed opening stock for ${fmt(result.synced.length)} item${result.synced.length === 1 ? '' : 's'} to Zoho.`);
+    toast(`Pushed opening stock (${whLabel}) for ${fmt(result.synced.length)} item${result.synced.length === 1 ? '' : 's'} to Zoho.`);
   } catch (ex) {
     toast(`Could not push to Zoho: ${ex.message}`, 'error');
     $('#osPushBtn').disabled = false;
-    $('#osPushBtn').textContent = 'Push to Zoho';
+    $('#osPushBtn').textContent = wh === 'ALL' ? 'Push All to Zoho' : `Push ${wh} to Zoho`;
   }
 }
 $('#osPushBtn').addEventListener('click', () => {
+  const wh = $('#osWarehouse')?.value || 'ALL';
+  const whLabel = wh === 'ALL' ? 'all warehouses' : wh;
   const n = lastOpeningStockPreview?.synced.length ?? 0;
   const newBinCount = lastOpeningStockPreview?.synced.reduce((sum, r) => sum + (r.newBins?.length || 0), 0) ?? 0;
   const enableBinCount = lastOpeningStockPreview?.synced.filter((r) => r.binTrackingAutoEnabled).length ?? 0;
-  const text = `This will write Opening Stock to Zoho for ${n} item${n === 1 ? '' : 's'}.`
+  const preservedCount = lastOpeningStockPreview?.synced.filter((r) => (r.preservedWarehouses?.length || 0) > 0).length ?? 0;
+  const text = `This will write Opening Stock for ${whLabel} to Zoho for ${n} item${n === 1 ? '' : 's'}.`
+    + (preservedCount ? ` Existing Zoho Opening Stock in other warehouses will be preserved for ${preservedCount} item${preservedCount === 1 ? '' : 's'}.` : '')
     + (enableBinCount ? ` It will also auto-enable Bin Tracking in Zoho for ${enableBinCount} item${enableBinCount === 1 ? '' : 's'}.` : '')
     + (newBinCount ? ` It will also create ${newBinCount} new bin location${newBinCount === 1 ? '' : 's'} in Zoho that don't exist yet.` : '')
     + ' This writes to the real Zoho org directly and cannot be undone automatically.';
-  confirmBox('Push to Zoho?', text, 'Push to Zoho', pushOpeningStockToZoho);
+  confirmBox(`Push ${whLabel} to Zoho?`, text, wh === 'ALL' ? 'Push All to Zoho' : `Push ${wh} to Zoho`, pushOpeningStockToZoho);
 });
 
 // ---------- Count Sessions & Automated Inventory Adjustment (Inventory Subsystem) ----------
