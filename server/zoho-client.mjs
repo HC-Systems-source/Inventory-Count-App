@@ -23,13 +23,23 @@ export function createZohoClient(env = process.env) {
     return (token = json.access_token);
   }
 
-  async function call(path, opts = {}) {
+  // Zoho Inventory caps an organization at 100 API requests/minute (HTTP 429 once exceeded) —
+  // easy to hit when a warehouse push fans out many items' worth of calls. Retries a 429 with
+  // exponential backoff (1s, 2s, 4s, 8s) instead of failing that item outright, since the limit is
+  // time-based and almost always clears within a few seconds.
+  const RATE_LIMIT_RETRIES = 4;
+  async function call(path, opts = {}, attempt = 0) {
     const t = await getAccessToken();
     const url = `${ZOHO_API_DOMAIN}${path}${path.includes('?') ? '&' : '?'}organization_id=${ZOHO_ORG_ID}`;
     const res = await fetch(url, {
       ...opts,
       headers: { Authorization: `Zoho-oauthtoken ${t}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
     });
+    if (res.status === 429) {
+      if (attempt >= RATE_LIMIT_RETRIES) throw new Error(`Zoho API rate-limited on ${path} after ${RATE_LIMIT_RETRIES} retries.`);
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+      return call(path, opts, attempt + 1);
+    }
     const json = await res.json();
     if (json.code !== 0) throw new Error(`Zoho API error on ${path}: ${JSON.stringify(json)}`);
     return json;

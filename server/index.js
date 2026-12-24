@@ -550,6 +550,223 @@ app.delete('/api/item-photos/:id', async (req, res, next) => {
   } catch (ex) { next(ex); }
 });
 
+// Does the actual Zoho sync for one non-manual, already-matched item: SKU lookup, per-warehouse /
+// per-bin grouping, resolving or creating each bin's Zoho storage location, preserving any other
+// warehouse's existing Opening Stock, and (only when commit is true) the real write to Zoho. Pushes
+// its outcome into one of result.skipped / result.synced / result.failed — never throws, so a chunk
+// of these run concurrently via Promise.all without one item's failure losing the others' results.
+async function syncItemToZoho({ item, tag }, { zoho, commit, targetWarehouse, result }) {
+  try {
+    const zItem = await zoho.findItemBySku(item.sku);
+    if (!zItem) { result.skipped.push({ ...tag, reason: 'SKU not found in Zoho.' }); return; }
+    const zDetail = (await zoho.call(`/inventory/v1/items/${zItem.item_id}`)).item || zItem;
+
+    // Group Opening Stock rows by each row's warehouse (falling back to item.warehouse) so
+    // duplicate bin rows sum cleanly per warehouse.
+    const byWh = new Map();
+    for (const b of item.bins) {
+      const wh = String(b.warehouse || item.warehouse || '').trim();
+      if (!byWh.has(wh)) byWh.set(wh, []);
+      byWh.get(wh).push(b);
+    }
+
+    const zohoRate = Number(zDetail.purchase_rate || zItem.purchase_rate) || 0;
+    const rate = zohoRate > 0 ? zohoRate : 1;
+    const locationPayloads = [];
+    const allNewBins = [];
+    const missingWhs = [];
+
+    for (const [wh, whBins] of byWh.entries()) {
+      const locationId = await zoho.resolveLocationId(wh);
+      if (!locationId) { missingWhs.push(wh || '(blank)'); continue; }
+      const hasBins = warehouseHasBins(wh);
+      const whTotal = whBins.reduce((sum, b) => sum + Number(b.verifier_count || 0), 0);
+      const storages = [];
+      if (hasBins) {
+        // Combine multiple submitted rows in the same bin so Zoho never receives duplicate storage_ids.
+        const binTotals = new Map();
+        let missingBinQty = 0;
+        for (const b of whBins) {
+          const name = String(b.bin_location || '').trim();
+          const q = Number(b.verifier_count || 0);
+          if (!name) {
+            if (q > 0) missingBinQty += q;
+            continue;
+          }
+          const k = name.toLowerCase();
+          const prev = binTotals.get(k);
+          if (prev) prev.qty += q;
+          else binTotals.set(k, { name, qty: q });
+        }
+        if (missingBinQty > 0) {
+          throw new Error(`Missing bin location in ${wh} (qty ${missingBinQty}) — assign a bin before pushing.`);
+        }
+        const whNewBins = [];
+        for (const { name, qty } of binTotals.values()) {
+          const zoneName = zoneForBin(wh, item.category, name);
+          const r = await zoho.resolveOrCreateStorage(locationId, zoneName, name, commit);
+          if (r.noZone) {
+            throw new Error(`Zone "${r.zoneName}" not found in Zoho for new bin "${name}" (${wh}).`);
+          }
+          if (r.storageId) storages.push({ storage_id: r.storageId, in_quantity: String(qty) });
+          if (r.created) whNewBins.push({ bin: name, zone: r.zoneName, warehouse: wh });
+        }
+        if (!storages.length && !whNewBins.length) continue;
+        allNewBins.push(...whNewBins);
+      }
+      locationPayloads.push({ locationId, warehouse: wh, initialStock: whTotal, rate, storages });
+    }
+
+    if (!locationPayloads.length) {
+      const reason = missingWhs.length
+        ? `Warehouse "${missingWhs.join(', ')}" not found in Zoho.`
+        : 'No resolvable bins in Zoho.';
+      result.skipped.push({ ...tag, reason });
+      return;
+    }
+
+    // CRITICAL: Zoho PUT /variants/{id}/openingstock replaces the ENTIRE locations[] list and
+    // zeroes out any omitted location. Preserve every OTHER location in Zoho that already has
+    // initial_stock > 0 (including its live bin balances) so separate per-warehouse uploads
+    // never wipe previously uploaded warehouses.
+    const touchedLocIds = new Set(locationPayloads.map((l) => String(l.locationId)));
+    const preservedWarehouses = [];
+    for (const loc of (zDetail.locations || [])) {
+      const otherLocId = String(loc.location_id || '');
+      const otherInit = Number(loc.initial_stock || 0);
+      if (!otherLocId || touchedLocIds.has(otherLocId) || otherInit <= 0) continue;
+      const otherName = String(loc.location_name || otherLocId);
+      const otherRate = Number(loc.initial_stock_rate) > 0 ? Number(loc.initial_stock_rate) : rate;
+      let otherStorages = [];
+      if (warehouseHasBins(otherName) && zDetail.is_storage_location_enabled) {
+        const liveBins = await zoho.listItemStorages(otherLocId, zItem.item_id);
+        const binSum = liveBins.reduce((s, b) => s + Number(b.qty || 0), 0);
+        if (binSum !== otherInit) {
+          throw new Error(`Cannot safely preserve ${otherName} (initial stock ${otherInit} ≠ current bin sum ${binSum}) — verify stock in Zoho before pushing ${targetWarehouse || 'this item'}.`);
+        }
+        otherStorages = liveBins.map((b) => ({ storage_id: b.storage_id, in_quantity: String(b.qty) }));
+      }
+      locationPayloads.push({
+        locationId: otherLocId,
+        warehouse: otherName,
+        initialStock: otherInit,
+        rate: otherRate,
+        storages: otherStorages,
+      });
+      preservedWarehouses.push({ warehouse: otherName, qty: otherInit });
+    }
+
+    const needsEnableBinTracking = !zDetail.is_storage_location_enabled;
+    const pushedWarehouses = locationPayloads.filter((l) => touchedLocIds.has(String(l.locationId)));
+    const pushedTotal = pushedWarehouses.reduce((sum, l) => sum + l.initialStock, 0);
+    if (commit) {
+      if (needsEnableBinTracking) {
+        await zoho.enableBinTracking(zItem.item_id);
+      }
+      await zoho.pushOpeningStock(zItem.item_id, locationPayloads);
+    }
+    result.synced.push({
+      ...tag,
+      qty: pushedTotal,
+      warehouses: pushedWarehouses.map((l) => ({ warehouse: l.warehouse, qty: l.initialStock })),
+      preservedWarehouses,
+      placeholderRate: zohoRate <= 0,
+      binTrackingAutoEnabled: needsEnableBinTracking,
+      newBins: allNewBins,
+      mergedFrom: item.mergedFrom || [],
+    });
+  } catch (ex) {
+    result.failed.push({ ...tag, error: ex.message });
+  }
+}
+
+// Runs a chunk of items through syncItemToZoho with bounded concurrency. Zoho Inventory caps an
+// organization at 100 requests/minute AND a small number of concurrent requests (as low as 5 on its
+// Free plan) — 3 items at a time, each making several sequential calls itself, stays safely under
+// both without relying only on the 429 retry in zoho-client.mjs.
+const SYNC_CHUNK = 3;
+async function syncItemsToZoho(toSync, ctx) {
+  for (let si = 0; si < toSync.length; si += SYNC_CHUNK) {
+    const chunk = toSync.slice(si, si + SYNC_CHUNK);
+    await Promise.all(chunk.map((entry) => syncItemToZoho(entry, ctx)));
+  }
+}
+
+// Sorts items with a submitted bin into result.manual (cached Zoho-check status) / needsCheck (no
+// cached status yet) or toSync (non-manual, matched — needs the real Zoho sync above), and
+// result.mismatched for any item with a Counter/Verifier disagreement on any submitted bin.
+function triageItems(items, result) {
+  const needsCheck = [];
+  const toSync = [];
+  for (const item of items) {
+    const tag = { sku: item.sku, item_name: item.item_name };
+    if (item.source === 'manual') {
+      const manualTag = { ...tag, id: item.id };
+      if (item.zoho_check_status) {
+        result.manual.push({
+          ...manualTag,
+          zohoFound: item.zoho_check_status !== 'not_found' && item.zoho_check_status !== 'error',
+          zohoName: item.zoho_check_name || null,
+          checkError: item.zoho_check_status === 'error' ? 'Last check failed — tap Recheck.' : undefined,
+          cached: true,
+        });
+      } else {
+        needsCheck.push({ id: item.id, tag: manualTag });
+      }
+      continue;
+    }
+
+    const hasMismatch = item.bins.some(
+      (b) => b.counter_count == null || b.verifier_count == null || b.counter_count !== b.verifier_count);
+    if (hasMismatch) { result.mismatched.push({ ...tag, bins: item.bins }); continue; }
+
+    toSync.push({ item, tag });
+  }
+  return { needsCheck, toSync };
+}
+
+// First-time (never-cached) manual items still need a live Zoho lookup — done in small chunks
+// rather than one at a time (slow) or all at once (bursts every pending lookup at Zoho's API in
+// the same instant, risking its rate limit for no real benefit once this list is short-lived).
+async function checkManualItems(needsCheck, zoho, result) {
+  const CHUNK = 5;
+  for (let i = 0; i < needsCheck.length; i += CHUNK) {
+    const chunk = needsCheck.slice(i, i + CHUNK);
+    const checked = await Promise.all(chunk.map(async ({ id, tag }) => {
+      let status, zohoName = null, zohoFound = null, checkError;
+      try {
+        const zItem = await zoho.findItemBySku(tag.sku);
+        zohoFound = !!zItem;
+        zohoName = zItem ? zItem.item_name : null;
+        status = zItem
+          ? (zItem.item_name.trim().toLowerCase() === tag.item_name.trim().toLowerCase() ? 'found_match' : 'found_mismatch')
+          : 'not_found';
+      } catch (ex) {
+        status = 'error';
+        checkError = ex.message;
+      }
+      try {
+        await pool.query(
+          `update items set zoho_check_status = $2, zoho_check_name = $3, zoho_checked_at = now() where id = $1`,
+          [id, status, zohoName || ''],
+        );
+      } catch { /* cache write failure shouldn't block showing the result this time around */ }
+      return { ...tag, zohoFound, zohoName, checkError, cached: false };
+    }));
+    result.manual.push(...checked);
+  }
+  result.manual.sort((a, b) => a.item_name.localeCompare(b.item_name));
+}
+
+// Flattened [manualId, target] pairs from CUSTOMIZED_ITEM_MERGE_MAP, plus every numeric target id —
+// the fixed, small set of items the 'merge' phase below always handles together in one request, kept
+// out of the paginated 'page' phase so a merge pair can never be split across two different pages
+// (which would silently drop or double-count the merged-in quantity).
+const MERGE_PHASE_IDS = [
+  ...CUSTOMIZED_ITEM_MERGE_MAP.keys(),
+  ...[...CUSTOMIZED_ITEM_MERGE_MAP.values()].filter((v) => typeof v === 'number'),
+];
+
 // Pushes Opening Stock to Zoho for every item with at least one submitted bin count, EXCEPT:
 // manually-added items (source = 'manual' — not from the official Zoho/CSV catalog, so there's
 // nothing in Zoho to match by SKU) and any item with a submitted bin where Counter and Verifier
@@ -560,6 +777,15 @@ app.delete('/api/item-photos/:id', async (req, res, next) => {
 // Zoho item before this runs rather than being excluded forever. commit=false (the default) does
 // every Zoho lookup but skips the actual openingstock write, so the web app can show an accurate
 // preview before the user commits to a real, live write to Zoho.
+//
+// A full warehouse can have thousands of items with submitted bins, each needing several sequential
+// Zoho API calls — far too slow to finish inside one HTTP request before a proxy (Railway's 502'd in
+// practice) times it out. Split across two request "phases" the client calls in sequence (see
+// runOpeningStockPass in ItemChecker.html): phase 'merge' always runs first, alone, over the small
+// fixed MERGE_PHASE_IDS set (so a merge pair is never split across pages — see MERGE_PHASE_IDS);
+// phase 'page' then loops over everything else in small, paginated chunks (offset/limit) until the
+// client sees hasMore: false. The client accumulates both phases' result arrays into one combined
+// result and renders it exactly once, at the end, exactly as if this had all been one request.
 app.post('/api/create-opening-stock', async (req, res, next) => {
   if (OPENING_STOCK_LOCKED) {
     return res.status(403).json({
@@ -572,273 +798,148 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
   if (targetWarehouse && !VALID_CYCLE_WAREHOUSES.has(targetWarehouse)) {
     return res.status(400).json({ error: `Invalid warehouse "${targetWarehouse}". Must be one of: ${[...VALID_CYCLE_WAREHOUSES].join(', ')}.` });
   }
+  const phase = req.body?.phase === 'page' ? 'page' : 'merge';
+  // Capped server-side regardless of what the client asks for, so a bad/old client can't request an
+  // unsafely large page that times out the same way the old single-request version did.
+  const limit = Math.max(1, Math.min(100, Number(req.body?.limit) || 50));
+  const offset = Math.max(0, Number(req.body?.offset) || 0);
   try {
     // Strictly scoped to `mode = 'opening_stock'` sessions so Cycle/EOM counts can never leak into
     // an Opening Stock push. When `targetWarehouse` is provided, filter rows strictly to that warehouse
     // so mismatches in another warehouse never block uploading the selected warehouse.
-    const whParams = targetWarehouse ? [targetWarehouse] : [];
-    const whFilterSql = targetWarehouse
-      ? `and lower(trim(coalesce(nullif(bc.warehouse, ''), i.warehouse))) = lower($1)`
-      : '';
+    const whParams = [];
+    const whFilterSql = (() => {
+      if (!targetWarehouse) return '';
+      whParams.push(targetWarehouse);
+      return `and lower(trim(coalesce(nullif(bc.warehouse, ''), i.warehouse))) = lower($${whParams.length})`;
+    })();
+
+    const result = { synced: [], mismatched: [], manual: [], skipped: [], failed: [], deletedDuplicates: [], warehouse: targetWarehouse || 'ALL', phase };
+    const zoho = createZohoClient();
+
+    if (phase === 'merge') {
+      // The small, fixed set of manual rows + their canonical Zoho-SKU targets (see MERGE_PHASE_IDS)
+      // — always processed together in this one request, never split across the paginated phase
+      // below, so a merge pair can never be split across two different pages.
+      whParams.push(MERGE_PHASE_IDS);
+      const { rows } = await pool.query(`
+        select i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
+               i.zoho_check_status, i.zoho_check_name,
+               json_agg(json_build_object('warehouse', bc.warehouse, 'bin_location', bc.bin_location, 'counter_count', bc.counter_count, 'verifier_count', bc.verifier_count) order by bc.id) as bins
+        from items i
+        join bin_counts bc on bc.item_id = i.id and bc.submitted = 1 ${whFilterSql}
+        join count_sessions cs on cs.id = bc.session_id and cs.mode = 'opening_stock'
+        where i.id = any($${whParams.length}::bigint[])
+        group by i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
+                 i.zoho_check_status, i.zoho_check_name
+      `, whParams);
+
+      // Fold each mapped customized manual item's submitted bins into its one real Zoho item (see
+      // CUSTOMIZED_ITEM_MERGE_MAP) before any per-item processing below, so the existing per-warehouse
+      // / per-bin grouping and Zoho sync logic runs on the merged total exactly like any normal item —
+      // no separate merge-aware code path needed past this point. The manual rows themselves are left
+      // untouched in the database; only this in-memory preview/push list is affected.
+      const rowsById = new Map(rows.map((r) => [r.id, r]));
+      const rowsBySku = new Map(rows.map((r) => [String(r.sku || '').trim().toLowerCase(), r]));
+      const mergedAwayIds = new Set();
+      for (const [manualId, target] of CUSTOMIZED_ITEM_MERGE_MAP) {
+        const manualRow = rowsById.get(manualId);
+        if (!manualRow) continue; // no submitted bins for this manual item in this warehouse scope
+        const isSkuTarget = typeof target === 'string';
+        const targetKey = isSkuTarget ? target.trim().toLowerCase() : target;
+        let targetRow = isSkuTarget ? rowsBySku.get(targetKey) : rowsById.get(targetKey);
+        if (!targetRow) {
+          if (isSkuTarget) {
+            // Brand-new Zoho item with no local catalog row at all yet — synthesize a minimal
+            // import-source row carrying only its real Zoho SKU text; findItemBySku resolves it in
+            // Zoho directly below, exactly like any normal catalog item.
+            targetRow = { id: `sku:${target}`, item_name: target, sku: target, warehouse: '', category: 'Customized', physical_stock: 0, source: 'import', bins: [] };
+            rowsBySku.set(targetKey, targetRow);
+          } else {
+            // The canonical Zoho item had no submitted bins of its own yet — look it up fresh so the
+            // merge still has an item_name/sku/category to push under.
+            const { rows: targetLookup } = await pool.query(
+              `select id, item_name, sku, warehouse, category, physical_stock, source, zoho_check_status, zoho_check_name
+                 from items where id = $1`,
+              [targetKey],
+            );
+            if (!targetLookup.length) continue; // target item id doesn't exist — skip rather than guess
+            targetRow = { ...targetLookup[0], bins: [] };
+            rowsById.set(targetKey, targetRow);
+          }
+          rows.push(targetRow);
+        }
+        targetRow.bins = [...targetRow.bins, ...manualRow.bins];
+        targetRow.mergedFrom = [...(targetRow.mergedFrom || []), { id: manualRow.id, sku: manualRow.sku, item_name: manualRow.item_name }];
+        mergedAwayIds.add(manualId);
+      }
+      const mergedRows = rows.filter((r) => !mergedAwayIds.has(r.id));
+
+      const { needsCheck, toSync } = triageItems(mergedRows, result);
+      await syncItemsToZoho(toSync, { zoho, commit, targetWarehouse, result });
+      await checkManualItems(needsCheck, zoho, result);
+
+      // Clean up known duplicate catalog rows (see DUPLICATE_ITEM_IDS_TO_DELETE) in the same request
+      // that actually commits a push, so the cleanup and the push that made it safe go out together.
+      // Re-checks for stock/submitted counts right before deleting (not just at mapping-review time)
+      // so a row that picked up activity since then is left alone instead of silently deleted.
+      if (commit && DUPLICATE_ITEM_IDS_TO_DELETE.length) {
+        for (const dupId of DUPLICATE_ITEM_IDS_TO_DELETE) {
+          const { rows: dupRows } = await pool.query(
+            `select i.id, i.sku, i.physical_stock,
+                    exists(select 1 from bin_counts bc where bc.item_id = i.id and bc.submitted = 1) as has_submitted
+               from items i where i.id = $1`,
+            [dupId],
+          );
+          const dup = dupRows[0];
+          if (!dup) continue;
+          if (dup.physical_stock > 0 || dup.has_submitted) {
+            result.failed.push({ sku: dup.sku, item_name: dup.sku, error: `Duplicate item ${dupId} now has stock/counts — not deleted, review manually.` });
+            continue;
+          }
+          await pool.query('delete from items where id = $1', [dupId]);
+          result.deletedDuplicates.push({ id: dupId, sku: dup.sku });
+        }
+      }
+
+      return res.json({ ...result, committed: commit });
+    }
+
+    // phase === 'page': everything NOT in the merge-phase set, paginated by a stable `order by i.id`
+    // (not item_name, which collides/reorders and is unsafe to page by) so offset/limit never skips
+    // or repeats a row across consecutive calls.
+    whParams.push(MERGE_PHASE_IDS);
+    const excludeMergeSql = `and i.id <> all($${whParams.length}::bigint[])`;
+    const limitParamIdx = whParams.length + 1;
+    const offsetParamIdx = whParams.length + 2;
     const { rows } = await pool.query(`
       select i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
              i.zoho_check_status, i.zoho_check_name,
+             count(*) over() as total_items,
              json_agg(json_build_object('warehouse', bc.warehouse, 'bin_location', bc.bin_location, 'counter_count', bc.counter_count, 'verifier_count', bc.verifier_count) order by bc.id) as bins
       from items i
       join bin_counts bc on bc.item_id = i.id and bc.submitted = 1 ${whFilterSql}
       join count_sessions cs on cs.id = bc.session_id and cs.mode = 'opening_stock'
+      where true ${excludeMergeSql}
       group by i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
                i.zoho_check_status, i.zoho_check_name
-      order by i.item_name
-    `, whParams);
+      order by i.id
+      limit $${limitParamIdx} offset $${offsetParamIdx}
+    `, [...whParams, limit, offset]);
 
-    // Fold each mapped customized manual item's submitted bins into its one real Zoho item (see
-    // CUSTOMIZED_ITEM_MERGE_MAP) before any per-item processing below, so the existing per-warehouse
-    // / per-bin grouping and Zoho sync logic runs on the merged total exactly like any normal item —
-    // no separate merge-aware code path needed past this point. The manual rows themselves are left
-    // untouched in the database; only this in-memory preview/push list is affected.
-    const rowsById = new Map(rows.map((r) => [r.id, r]));
-    const rowsBySku = new Map(rows.map((r) => [String(r.sku || '').trim().toLowerCase(), r]));
-    const mergedAwayIds = new Set();
-    for (const [manualId, target] of CUSTOMIZED_ITEM_MERGE_MAP) {
-      const manualRow = rowsById.get(manualId);
-      if (!manualRow) continue; // no submitted bins for this manual item in this warehouse scope
-      const isSkuTarget = typeof target === 'string';
-      const targetKey = isSkuTarget ? target.trim().toLowerCase() : target;
-      let targetRow = isSkuTarget ? rowsBySku.get(targetKey) : rowsById.get(targetKey);
-      if (!targetRow) {
-        if (isSkuTarget) {
-          // Brand-new Zoho item with no local catalog row at all yet — synthesize a minimal
-          // import-source row carrying only its real Zoho SKU text; findItemBySku resolves it in
-          // Zoho directly below, exactly like any normal catalog item.
-          targetRow = { id: `sku:${target}`, item_name: target, sku: target, warehouse: '', category: 'Customized', physical_stock: 0, source: 'import', bins: [] };
-          rowsBySku.set(targetKey, targetRow);
-        } else {
-          // The canonical Zoho item had no submitted bins of its own yet — look it up fresh so the
-          // merge still has an item_name/sku/category to push under.
-          const { rows: targetLookup } = await pool.query(
-            `select id, item_name, sku, warehouse, category, physical_stock, source, zoho_check_status, zoho_check_name
-               from items where id = $1`,
-            [targetKey],
-          );
-          if (!targetLookup.length) continue; // target item id doesn't exist — skip rather than guess
-          targetRow = { ...targetLookup[0], bins: [] };
-          rowsById.set(targetKey, targetRow);
-        }
-        rows.push(targetRow);
-      }
-      targetRow.bins = [...targetRow.bins, ...manualRow.bins];
-      targetRow.mergedFrom = [...(targetRow.mergedFrom || []), { id: manualRow.id, sku: manualRow.sku, item_name: manualRow.item_name }];
-      mergedAwayIds.add(manualId);
-    }
-    const mergedRows = rows.filter((r) => !mergedAwayIds.has(r.id));
+    const totalItems = rows.length ? Number(rows[0].total_items) : 0;
+    const { needsCheck, toSync } = triageItems(rows, result);
+    await syncItemsToZoho(toSync, { zoho, commit, targetWarehouse, result });
+    await checkManualItems(needsCheck, zoho, result);
 
-    const result = { synced: [], mismatched: [], manual: [], skipped: [], failed: [], warehouse: targetWarehouse || 'ALL' };
-    const zoho = createZohoClient();
-    const needsCheck = [];
-
-    for (const item of mergedRows) {
-      const tag = { sku: item.sku, item_name: item.item_name };
-      if (item.source === 'manual') {
-        const manualTag = { ...tag, id: item.id };
-        if (item.zoho_check_status) {
-          result.manual.push({
-            ...manualTag,
-            zohoFound: item.zoho_check_status !== 'not_found' && item.zoho_check_status !== 'error',
-            zohoName: item.zoho_check_name || null,
-            checkError: item.zoho_check_status === 'error' ? 'Last check failed — tap Recheck.' : undefined,
-            cached: true,
-          });
-        } else {
-          needsCheck.push({ id: item.id, tag: manualTag });
-        }
-        continue;
-      }
-
-      const hasMismatch = item.bins.some(
-        (b) => b.counter_count == null || b.verifier_count == null || b.counter_count !== b.verifier_count);
-      if (hasMismatch) { result.mismatched.push({ ...tag, bins: item.bins }); continue; }
-
-      try {
-        const zItem = await zoho.findItemBySku(item.sku);
-        if (!zItem) { result.skipped.push({ ...tag, reason: 'SKU not found in Zoho.' }); continue; }
-        const zDetail = (await zoho.call(`/inventory/v1/items/${zItem.item_id}`)).item || zItem;
-
-        // Group Opening Stock rows by each row's warehouse (falling back to item.warehouse) so
-        // duplicate bin rows sum cleanly per warehouse.
-        const byWh = new Map();
-        for (const b of item.bins) {
-          const wh = String(b.warehouse || item.warehouse || '').trim();
-          if (!byWh.has(wh)) byWh.set(wh, []);
-          byWh.get(wh).push(b);
-        }
-
-        const zohoRate = Number(zDetail.purchase_rate || zItem.purchase_rate) || 0;
-        const rate = zohoRate > 0 ? zohoRate : 1;
-        const locationPayloads = [];
-        const allNewBins = [];
-        const missingWhs = [];
-
-        for (const [wh, whBins] of byWh.entries()) {
-          const locationId = await zoho.resolveLocationId(wh);
-          if (!locationId) { missingWhs.push(wh || '(blank)'); continue; }
-          const hasBins = warehouseHasBins(wh);
-          const whTotal = whBins.reduce((sum, b) => sum + Number(b.verifier_count || 0), 0);
-          const storages = [];
-          if (hasBins) {
-            // Combine multiple submitted rows in the same bin so Zoho never receives duplicate storage_ids.
-            const binTotals = new Map();
-            let missingBinQty = 0;
-            for (const b of whBins) {
-              const name = String(b.bin_location || '').trim();
-              const q = Number(b.verifier_count || 0);
-              if (!name) {
-                if (q > 0) missingBinQty += q;
-                continue;
-              }
-              const k = name.toLowerCase();
-              const prev = binTotals.get(k);
-              if (prev) prev.qty += q;
-              else binTotals.set(k, { name, qty: q });
-            }
-            if (missingBinQty > 0) {
-              throw new Error(`Missing bin location in ${wh} (qty ${missingBinQty}) — assign a bin before pushing.`);
-            }
-            const whNewBins = [];
-            for (const { name, qty } of binTotals.values()) {
-              const zoneName = zoneForBin(wh, item.category, name);
-              const r = await zoho.resolveOrCreateStorage(locationId, zoneName, name, commit);
-              if (r.noZone) {
-                throw new Error(`Zone "${r.zoneName}" not found in Zoho for new bin "${name}" (${wh}).`);
-              }
-              if (r.storageId) storages.push({ storage_id: r.storageId, in_quantity: String(qty) });
-              if (r.created) whNewBins.push({ bin: name, zone: r.zoneName, warehouse: wh });
-            }
-            if (!storages.length && !whNewBins.length) continue;
-            allNewBins.push(...whNewBins);
-          }
-          locationPayloads.push({ locationId, warehouse: wh, initialStock: whTotal, rate, storages });
-        }
-
-        if (!locationPayloads.length) {
-          const reason = missingWhs.length
-            ? `Warehouse "${missingWhs.join(', ')}" not found in Zoho.`
-            : 'No resolvable bins in Zoho.';
-          result.skipped.push({ ...tag, reason });
-          continue;
-        }
-
-        // CRITICAL: Zoho PUT /variants/{id}/openingstock replaces the ENTIRE locations[] list and
-        // zeroes out any omitted location. Preserve every OTHER location in Zoho that already has
-        // initial_stock > 0 (including its live bin balances) so separate per-warehouse uploads
-        // never wipe previously uploaded warehouses.
-        const touchedLocIds = new Set(locationPayloads.map((l) => String(l.locationId)));
-        const preservedWarehouses = [];
-        for (const loc of (zDetail.locations || [])) {
-          const otherLocId = String(loc.location_id || '');
-          const otherInit = Number(loc.initial_stock || 0);
-          if (!otherLocId || touchedLocIds.has(otherLocId) || otherInit <= 0) continue;
-          const otherName = String(loc.location_name || otherLocId);
-          const otherRate = Number(loc.initial_stock_rate) > 0 ? Number(loc.initial_stock_rate) : rate;
-          let otherStorages = [];
-          if (warehouseHasBins(otherName) && zDetail.is_storage_location_enabled) {
-            const liveBins = await zoho.listItemStorages(otherLocId, zItem.item_id);
-            const binSum = liveBins.reduce((s, b) => s + Number(b.qty || 0), 0);
-            if (binSum !== otherInit) {
-              throw new Error(`Cannot safely preserve ${otherName} (initial stock ${otherInit} ≠ current bin sum ${binSum}) — verify stock in Zoho before pushing ${targetWarehouse || 'this item'}.`);
-            }
-            otherStorages = liveBins.map((b) => ({ storage_id: b.storage_id, in_quantity: String(b.qty) }));
-          }
-          locationPayloads.push({
-            locationId: otherLocId,
-            warehouse: otherName,
-            initialStock: otherInit,
-            rate: otherRate,
-            storages: otherStorages,
-          });
-          preservedWarehouses.push({ warehouse: otherName, qty: otherInit });
-        }
-
-        const needsEnableBinTracking = !zDetail.is_storage_location_enabled;
-        const pushedWarehouses = locationPayloads.filter((l) => touchedLocIds.has(String(l.locationId)));
-        const pushedTotal = pushedWarehouses.reduce((sum, l) => sum + l.initialStock, 0);
-        if (commit) {
-          if (needsEnableBinTracking) {
-            await zoho.enableBinTracking(zItem.item_id);
-          }
-          await zoho.pushOpeningStock(zItem.item_id, locationPayloads);
-        }
-        result.synced.push({
-          ...tag,
-          qty: pushedTotal,
-          warehouses: pushedWarehouses.map((l) => ({ warehouse: l.warehouse, qty: l.initialStock })),
-          preservedWarehouses,
-          placeholderRate: zohoRate <= 0,
-          binTrackingAutoEnabled: needsEnableBinTracking,
-          newBins: allNewBins,
-          mergedFrom: item.mergedFrom || [],
-        });
-      } catch (ex) {
-        result.failed.push({ ...tag, error: ex.message });
-      }
-    }
-
-    // First-time (never-cached) manual items still need a live Zoho lookup — done in small chunks
-    // rather than one at a time (slow) or all at once (bursts every pending lookup at Zoho's API in
-    // the same instant, risking its rate limit for no real benefit once this list is short-lived).
-    const CHUNK = 5;
-    for (let i = 0; i < needsCheck.length; i += CHUNK) {
-      const chunk = needsCheck.slice(i, i + CHUNK);
-      const checked = await Promise.all(chunk.map(async ({ id, tag }) => {
-        let status, zohoName = null, zohoFound = null, checkError;
-        try {
-          const zItem = await zoho.findItemBySku(tag.sku);
-          zohoFound = !!zItem;
-          zohoName = zItem ? zItem.item_name : null;
-          status = zItem
-            ? (zItem.item_name.trim().toLowerCase() === tag.item_name.trim().toLowerCase() ? 'found_match' : 'found_mismatch')
-            : 'not_found';
-        } catch (ex) {
-          status = 'error';
-          checkError = ex.message;
-        }
-        try {
-          await pool.query(
-            `update items set zoho_check_status = $2, zoho_check_name = $3, zoho_checked_at = now() where id = $1`,
-            [id, status, zohoName || ''],
-          );
-        } catch { /* cache write failure shouldn't block showing the result this time around */ }
-        return { ...tag, zohoFound, zohoName, checkError, cached: false };
-      }));
-      result.manual.push(...checked);
-    }
-    result.manual.sort((a, b) => a.item_name.localeCompare(b.item_name));
-
-    // Clean up known duplicate catalog rows (see DUPLICATE_ITEM_IDS_TO_DELETE) in the same request
-    // that actually commits a push, so the cleanup and the push that made it safe go out together.
-    // Re-checks for stock/submitted counts right before deleting (not just at mapping-review time)
-    // so a row that picked up activity since then is left alone instead of silently deleted.
-    result.deletedDuplicates = [];
-    if (commit && DUPLICATE_ITEM_IDS_TO_DELETE.length) {
-      for (const dupId of DUPLICATE_ITEM_IDS_TO_DELETE) {
-        const { rows: dupRows } = await pool.query(
-          `select i.id, i.sku, i.physical_stock,
-                  exists(select 1 from bin_counts bc where bc.item_id = i.id and bc.submitted = 1) as has_submitted
-             from items i where i.id = $1`,
-          [dupId],
-        );
-        const dup = dupRows[0];
-        if (!dup) continue;
-        if (dup.physical_stock > 0 || dup.has_submitted) {
-          result.failed.push({ sku: dup.sku, item_name: dup.sku, error: `Duplicate item ${dupId} now has stock/counts — not deleted, review manually.` });
-          continue;
-        }
-        await pool.query('delete from items where id = $1', [dupId]);
-        result.deletedDuplicates.push({ id: dupId, sku: dup.sku });
-      }
-    }
-
-    res.json({ ...result, committed: commit });
+    res.json({
+      ...result,
+      committed: commit,
+      offset,
+      limit,
+      totalItems,
+      hasMore: offset + rows.length < totalItems,
+    });
   } catch (ex) { next(ex); }
 });
 

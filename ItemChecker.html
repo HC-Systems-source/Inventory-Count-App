@@ -3934,11 +3934,43 @@ $('#zohoPreviewDownload').addEventListener('click', () => { exportZohoOpeningBal
 // ---------- Create Opening Stock (Zoho API) ----------
 // Server-side equivalent of zoho-sync.mjs, triggered from the web app instead of a terminal.
 // Supports per-warehouse uploads while preserving other warehouses' existing Zoho opening stock.
-async function fetchOpeningStockPreview(commit, warehouse = 'ALL') {
-  return apiFetch('/api/create-opening-stock', {
+//
+// A full warehouse can have thousands of items with submitted bins, each needing several sequential
+// Zoho API calls — too slow for the server to finish inside one HTTP request before a proxy times it
+// out. The server splits the work into a 'merge' phase (the small, fixed set of customized manual
+// items that must always be folded into their real Zoho SKU together — see CUSTOMIZED_ITEM_MERGE_MAP
+// server-side) followed by paginated 'page' phase calls; this loop drives both and accumulates every
+// phase/page's result arrays into one combined result, so the caller sees exactly the same shape as
+// the old single-request response, just assembled over several smaller requests.
+function mergeOpeningStockResultsInto(combined, part) {
+  for (const key of ['synced', 'mismatched', 'manual', 'skipped', 'failed', 'deletedDuplicates']) {
+    if (Array.isArray(part[key])) combined[key].push(...part[key]);
+  }
+}
+async function runOpeningStockPass(commit, warehouse = 'ALL', onProgress) {
+  const wh = warehouse === 'ALL' ? '' : warehouse;
+  const combined = { synced: [], mismatched: [], manual: [], skipped: [], failed: [], deletedDuplicates: [], warehouse: warehouse || 'ALL', committed: commit };
+  const merge = await apiFetch('/api/create-opening-stock', {
     method: 'POST',
-    body: JSON.stringify({ commit, warehouse: warehouse === 'ALL' ? '' : warehouse }),
+    body: JSON.stringify({ commit, warehouse: wh, phase: 'merge' }),
   });
+  mergeOpeningStockResultsInto(combined, merge);
+
+  let offset = 0;
+  const PAGE_SIZE = 50;
+  // Fetch the first page immediately so onProgress has a real totalItems to show right away, instead
+  // of guessing at 0/0 before any page has loaded.
+  while (true) {
+    const page = await apiFetch('/api/create-opening-stock', {
+      method: 'POST',
+      body: JSON.stringify({ commit, warehouse: wh, phase: 'page', offset, limit: PAGE_SIZE }),
+    });
+    mergeOpeningStockResultsInto(combined, page);
+    offset = page.offset + PAGE_SIZE;
+    onProgress?.(Math.min(offset, page.totalItems), page.totalItems);
+    if (!page.hasMore) break;
+  }
+  return combined;
 }
 function openingStockSection(title, rows, renderRow) {
   if (!rows.length) return '';
@@ -4004,7 +4036,10 @@ async function loadOpeningStockPreview() {
   $('#osPushBtn').textContent = wh === 'ALL' ? 'Push All to Zoho' : `Push ${wh} to Zoho`;
   lastOpeningStockPreview = null;
   try {
-    const result = await fetchOpeningStockPreview(false, wh);
+    const result = await runOpeningStockPass(false, wh, (done, total) => {
+      if (seq !== osPreviewSeq) return;
+      $('#osSummary').textContent = `Checking ${wh === 'ALL' ? 'all warehouses' : wh}… ${fmt(done)} / ${fmt(total)}`;
+    });
     if (seq !== osPreviewSeq) return;
     lastOpeningStockPreview = result;
     renderOpeningStockResult(result);
@@ -4042,13 +4077,25 @@ async function pushOpeningStockToZoho() {
   const whLabel = wh === 'ALL' ? 'all warehouses' : wh;
   $('#osPushBtn').disabled = true;
   $('#osPushBtn').textContent = 'Pushing…';
+  let lastProgress = null; // [done, total] — so a mid-push failure can say how far it actually got
   try {
-    const result = await fetchOpeningStockPreview(true, wh);
+    const result = await runOpeningStockPass(true, wh, (done, total) => {
+      lastProgress = [done, total];
+      $('#osSummary').textContent = `Pushing ${whLabel}… ${fmt(done)} / ${fmt(total)}`;
+      $('#osPushBtn').textContent = `Pushing… ${fmt(done)}/${fmt(total)}`;
+    });
     renderOpeningStockResult(result);
     $('#osPushBtn').textContent = 'Done';
     toast(`Pushed opening stock (${whLabel}) for ${fmt(result.synced.length)} item${result.synced.length === 1 ? '' : 's'} to Zoho.`);
   } catch (ex) {
-    toast(`Could not push to Zoho: ${ex.message}`, 'error');
+    // The push already writes to the real Zoho org page by page — a failure partway through (e.g. a
+    // dropped connection) does NOT undo whatever earlier pages already wrote, so say so plainly
+    // rather than implying nothing happened. Re-running the push is safe: already-pushed items just
+    // get the same Opening Stock written again (idempotent), and items past the failure point still
+    // haven't been touched.
+    const progressNote = lastProgress ? ` Already processed ${fmt(lastProgress[0])} of ${fmt(lastProgress[1])} items before this — those writes to Zoho are NOT undone. Click Push again to continue; already-pushed items are safe to push again.` : '';
+    toast(`Could not finish pushing to Zoho: ${ex.message}.${progressNote}`, 'error');
+    $('#osSummary').textContent = `Push stopped: ${ex.message}${progressNote}`;
     $('#osPushBtn').disabled = false;
     $('#osPushBtn').textContent = wh === 'ALL' ? 'Push All to Zoho' : `Push ${wh} to Zoho`;
   }
