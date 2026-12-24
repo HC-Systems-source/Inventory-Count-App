@@ -3952,8 +3952,11 @@ function renderOpeningStockResult(result) {
   const parts = [`${whLabel}: ${fmt(result.synced.length)} item${result.synced.length === 1 ? '' : 's'} ${result.committed ? 'pushed to Zoho' : 'ready to push'}`];
   if (result.mismatched.length) parts.push(`${fmt(result.mismatched.length)} mismatched — excluded`);
   if (result.manual.length) parts.push(`${fmt(result.manual.length)} manual — excluded`);
+  const mergedCount = result.synced.reduce((sum, r) => sum + (r.mergedFrom?.length || 0), 0);
+  if (mergedCount) parts.push(`${fmt(mergedCount)} customized manual items merged in`);
   if (result.skipped.length) parts.push(`${fmt(result.skipped.length)} skipped`);
   if (result.failed.length) parts.push(`${fmt(result.failed.length)} failed`);
+  if (result.deletedDuplicates?.length) parts.push(`${fmt(result.deletedDuplicates.length)} duplicate catalog row${result.deletedDuplicates.length === 1 ? '' : 's'} deleted`);
   $('#osSummary').textContent = parts.join(' · ');
 
   const body = [
@@ -3964,9 +3967,13 @@ function renderOpeningStockResult(result) {
       const preserved = Array.isArray(r.preservedWarehouses) && r.preservedWarehouses.length
         ? `<br><span class="text-slate-500">Preserved in Zoho: ${r.preservedWarehouses.map((w) => `${esc(w.warehouse)} (${fmt(w.qty)})`).join(', ')}</span>`
         : '';
-      return `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${whBreakdown}${preserved}${r.placeholderRate ? ' <span class="text-amber-600">(no Purchase Price in Zoho — used placeholder rate 1.00)</span>' : ''}${r.binTrackingAutoEnabled ? `<br><span class="text-teal-700">${result.committed ? 'Enabled Bin Tracking in Zoho' : 'Will auto-enable Bin Tracking in Zoho'}</span>` : ''}${r.newBins?.length ? `<br><span class="text-amber-600">${result.committed ? 'Created' : 'Will create'} ${r.newBins.length} new bin${r.newBins.length === 1 ? '' : 's'} in Zoho: ${r.newBins.map((n) => `${esc(n.bin)} (${esc(n.zone)} zone)`).join(', ')}</span>` : ''}</li>`;
+      const mergedFrom = Array.isArray(r.mergedFrom) && r.mergedFrom.length
+        ? `<br><span class="text-sky-700">Merged in ${r.mergedFrom.length} customized manual item${r.mergedFrom.length === 1 ? '' : 's'}: ${r.mergedFrom.map((m) => esc(m.item_name || m.sku)).join(', ')}</span>`
+        : '';
+      return `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${whBreakdown}${preserved}${mergedFrom}${r.placeholderRate ? ' <span class="text-amber-600">(no Purchase Price in Zoho — used placeholder rate 1.00)</span>' : ''}${r.binTrackingAutoEnabled ? `<br><span class="text-teal-700">${result.committed ? 'Enabled Bin Tracking in Zoho' : 'Will auto-enable Bin Tracking in Zoho'}</span>` : ''}${r.newBins?.length ? `<br><span class="text-amber-600">${result.committed ? 'Created' : 'Will create'} ${r.newBins.length} new bin${r.newBins.length === 1 ? '' : 's'} in Zoho: ${r.newBins.map((n) => `${esc(n.bin)} (${esc(n.zone)} zone)`).join(', ')}</span>` : ''}</li>`;
     }),
     openingStockSection('Mismatched — excluded', result.mismatched, (r) => `<li>${esc(r.item_name)} — <span class="font-mono">${esc(r.sku)}</span> — ${r.bins.map((b) => `${esc(b.bin_location)}: Counter ${b.counter_count ?? '—'} / Verifier ${b.verifier_count ?? '—'}`).join(', ')}</li>`),
+    openingStockSection('Duplicate catalog rows deleted', result.deletedDuplicates || [], (r) => `<li>${esc(r.sku)} (id ${r.id})</li>`),
     openingStockSection('Manual items — excluded, review before handling in Zoho', result.manual, (r) => {
       // Never auto-pushed — whoever typed this in read the SKU/name off a box, not off Zoho itself,
       // so this is a hint for the human review that still has to happen, not a verdict. The Zoho

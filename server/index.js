@@ -22,6 +22,55 @@ const OPENING_STOCK_LOCKED = process.env.OPENING_STOCK_LOCKED === '1';
 // cleanly through the 13-rule guardrail engine without getting deferred to DRAFT.
 const MAX_IA_BATCH_LINES = 25;
 const VALID_CYCLE_WAREHOUSES = new Set(['HC WH3 BAESA', 'HC WH1 BANAWE', 'HC WH2 SPEAKER']);
+// Many "+ Add Item" rows record a one-off customized piece (different box photo, same product
+// family) that Zoho never itemizes individually — Zoho only carries one generic SKU per family
+// (e.g. "CUSTOMIZED (CHANDELIER)"). Rather than push each duplicate as its own unmatched manual
+// item (and have it sit excluded forever), fold its submitted bins into the one real Zoho item
+// below at push time — the catalog rows themselves are left untouched for All Items/Counted.
+// Keyed by the manual item's id (stable even if its SKU/name text is edited later), not by its SKU
+// text, since that text is inconsistent across rows (typos, different casing/punctuation).
+// A target is either a local items.id (number — the canonical Zoho item already has a catalog row
+// here, e.g. from a past count or import) or a Zoho SKU string (for a brand-new Zoho item that
+// hasn't been imported into this catalog yet — findItemBySku looks it up in Zoho directly, same as
+// any normal item, so no local catalog row is required).
+const CUSTOMIZED_ITEM_MERGE_MAP = new Map([
+  // -> CUSTOMIZED (CHANDELIER) [12935]
+  [48946, 12935], // PR-1075 CUSTOMIZED CHANDELIER
+  [48944, 12935], // chandelier customized
+  // -> CUSTOMIZED (CLUSTER CHANDELIER) [12936]
+  [48988, 12936], // PR-9818 CUSTOMIZED (CLUSTER CHANDELIER)
+  [48958, 12936], // PR-3994 / CUSTOMIZED(CHANDELIER) — confirmed cluster, not regular chandelier
+  [48964, 12936], // customized cluster chandelier
+  // -> CUSTOMIZED (PENDANT LIGHT) [12937]
+  [48976, 12937], // PR-9641 80cm CUSTOMIZED PENDANT LIGHT
+  [48977, 12937], // PR-9640 100CM CUSTOMIZED PENDAMT LIGHT
+  [48978, 12937], // PR-10542 CUSTOMIZE PENDANT LIGHT
+  [48983, 12937], // CUSTOMIZED (PENDANT LIGHT) PR-10156
+  [48941, 12937], // pendant light (customized)
+  [48919, 12937], // Customized Pendant Lamp
+  [48940, 12937], // customized pendant light
+  // -> CUSTOMIZED (WALL LAMP) [12940]
+  [48954, 12940], // customized wall lamp 01
+  [48967, 12940], // customized wall lamp 02
+  [48970, 12940], // customized wall lamp (04)
+  [48968, 12940], // customized wall lamp 03
+  [48939, 12940], // wall light customized
+  [48974, 12940], // PR-9372 CUSTOMIZE WALL LAMP
+  [48934, 12940], // customized wall lamp
+  // -> CUSTOMIZED OUTDOOR LIGHT [24076]
+  [48973, 24076], // PR-8955 Customize Outdoor Light
+  // -> CUSTOMIZED (CEILING MOUNTED) — new Zoho item (2026-12-24), not yet in local catalog
+  [48933, 'CUSTOMIZED (CEILING MOUNTED)'],  // cuztomized (ceiling mounted)
+  [48953, 'CUSTOMIZED (CEILING MOUNTED)'],  // customized ceiling light mounted
+  [48942, 'CUSTOMIZED (CEILING MOUNTED)'],  // customized ceiling mounted
+  // -> CUSTOMIZED (MIRROR) — new Zoho item (2026-12-24), not yet in local catalog
+  [48991, 'CUSTOMIZED (MIRROR)'],  // Customized Mirror / PR-9067
+]);
+// A duplicate of CUSTOMIZED (CHANDELIER) [12935] created with an underscore instead of a space —
+// never had any stock or submitted counts, confirmed safe to delete. Removed in the same request
+// that commits the BAESA Opening Stock push (instead of a separate manual step) so the catalog
+// cleanup and the push that made it finally safe to do both go out together.
+const DUPLICATE_ITEM_IDS_TO_DELETE = [24073]; // CUSTOMIZED_(CHANDELIER)
 const FIELDS = ['item_name', 'sku', 'item_ref', 'warehouse', 'bin_location', 'category', 'physical_stock', 'active', 'source', 'notes', 'created_by', 'box_photo', 'item_photo', 'stock_pool'];
 // physical_stock is excluded here — it's never written by a client, only computed server-side by
 // the bin_counts_sync_physical_stock trigger (see schema.sql), so a stale client copy can never
@@ -505,9 +554,12 @@ app.delete('/api/item-photos/:id', async (req, res, next) => {
 // manually-added items (source = 'manual' — not from the official Zoho/CSV catalog, so there's
 // nothing in Zoho to match by SKU) and any item with a submitted bin where Counter and Verifier
 // disagree (the whole item is held out, not just that one bin — a silent partial push would be
-// more confusing than an explicit flag). commit=false (the default) does every Zoho lookup but
-// skips the actual openingstock write, so the web app can show an accurate preview before the
-// user commits to a real, live write to Zoho.
+// more confusing than an explicit flag). The one exception to the manual-item exclusion is
+// CUSTOMIZED_ITEM_MERGE_MAP: a manual item listed there records a one-off customized piece that
+// Zoho only tracks under one shared SKU per product family, so its bins are folded into that real
+// Zoho item before this runs rather than being excluded forever. commit=false (the default) does
+// every Zoho lookup but skips the actual openingstock write, so the web app can show an accurate
+// preview before the user commits to a real, live write to Zoho.
 app.post('/api/create-opening-stock', async (req, res, next) => {
   if (OPENING_STOCK_LOCKED) {
     return res.status(403).json({
@@ -540,11 +592,52 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
       order by i.item_name
     `, whParams);
 
+    // Fold each mapped customized manual item's submitted bins into its one real Zoho item (see
+    // CUSTOMIZED_ITEM_MERGE_MAP) before any per-item processing below, so the existing per-warehouse
+    // / per-bin grouping and Zoho sync logic runs on the merged total exactly like any normal item —
+    // no separate merge-aware code path needed past this point. The manual rows themselves are left
+    // untouched in the database; only this in-memory preview/push list is affected.
+    const rowsById = new Map(rows.map((r) => [r.id, r]));
+    const rowsBySku = new Map(rows.map((r) => [String(r.sku || '').trim().toLowerCase(), r]));
+    const mergedAwayIds = new Set();
+    for (const [manualId, target] of CUSTOMIZED_ITEM_MERGE_MAP) {
+      const manualRow = rowsById.get(manualId);
+      if (!manualRow) continue; // no submitted bins for this manual item in this warehouse scope
+      const isSkuTarget = typeof target === 'string';
+      const targetKey = isSkuTarget ? target.trim().toLowerCase() : target;
+      let targetRow = isSkuTarget ? rowsBySku.get(targetKey) : rowsById.get(targetKey);
+      if (!targetRow) {
+        if (isSkuTarget) {
+          // Brand-new Zoho item with no local catalog row at all yet — synthesize a minimal
+          // import-source row carrying only its real Zoho SKU text; findItemBySku resolves it in
+          // Zoho directly below, exactly like any normal catalog item.
+          targetRow = { id: `sku:${target}`, item_name: target, sku: target, warehouse: '', category: 'Customized', physical_stock: 0, source: 'import', bins: [] };
+          rowsBySku.set(targetKey, targetRow);
+        } else {
+          // The canonical Zoho item had no submitted bins of its own yet — look it up fresh so the
+          // merge still has an item_name/sku/category to push under.
+          const { rows: targetLookup } = await pool.query(
+            `select id, item_name, sku, warehouse, category, physical_stock, source, zoho_check_status, zoho_check_name
+               from items where id = $1`,
+            [targetKey],
+          );
+          if (!targetLookup.length) continue; // target item id doesn't exist — skip rather than guess
+          targetRow = { ...targetLookup[0], bins: [] };
+          rowsById.set(targetKey, targetRow);
+        }
+        rows.push(targetRow);
+      }
+      targetRow.bins = [...targetRow.bins, ...manualRow.bins];
+      targetRow.mergedFrom = [...(targetRow.mergedFrom || []), { id: manualRow.id, sku: manualRow.sku, item_name: manualRow.item_name }];
+      mergedAwayIds.add(manualId);
+    }
+    const mergedRows = rows.filter((r) => !mergedAwayIds.has(r.id));
+
     const result = { synced: [], mismatched: [], manual: [], skipped: [], failed: [], warehouse: targetWarehouse || 'ALL' };
     const zoho = createZohoClient();
     const needsCheck = [];
 
-    for (const item of rows) {
+    for (const item of mergedRows) {
       const tag = { sku: item.sku, item_name: item.item_name };
       if (item.source === 'manual') {
         const manualTag = { ...tag, id: item.id };
@@ -683,6 +776,7 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
           placeholderRate: zohoRate <= 0,
           binTrackingAutoEnabled: needsEnableBinTracking,
           newBins: allNewBins,
+          mergedFrom: item.mergedFrom || [],
         });
       } catch (ex) {
         result.failed.push({ ...tag, error: ex.message });
@@ -719,6 +813,30 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
       result.manual.push(...checked);
     }
     result.manual.sort((a, b) => a.item_name.localeCompare(b.item_name));
+
+    // Clean up known duplicate catalog rows (see DUPLICATE_ITEM_IDS_TO_DELETE) in the same request
+    // that actually commits a push, so the cleanup and the push that made it safe go out together.
+    // Re-checks for stock/submitted counts right before deleting (not just at mapping-review time)
+    // so a row that picked up activity since then is left alone instead of silently deleted.
+    result.deletedDuplicates = [];
+    if (commit && DUPLICATE_ITEM_IDS_TO_DELETE.length) {
+      for (const dupId of DUPLICATE_ITEM_IDS_TO_DELETE) {
+        const { rows: dupRows } = await pool.query(
+          `select i.id, i.sku, i.physical_stock,
+                  exists(select 1 from bin_counts bc where bc.item_id = i.id and bc.submitted = 1) as has_submitted
+             from items i where i.id = $1`,
+          [dupId],
+        );
+        const dup = dupRows[0];
+        if (!dup) continue;
+        if (dup.physical_stock > 0 || dup.has_submitted) {
+          result.failed.push({ sku: dup.sku, item_name: dup.sku, error: `Duplicate item ${dupId} now has stock/counts — not deleted, review manually.` });
+          continue;
+        }
+        await pool.query('delete from items where id = $1', [dupId]);
+        result.deletedDuplicates.push({ id: dupId, sku: dup.sku });
+      }
+    }
 
     res.json({ ...result, committed: commit });
   } catch (ex) { next(ex); }
