@@ -1682,6 +1682,11 @@ function loadAll(rows, bcRows) {
 // once the catalog's imported (an Add/Edit Item save, a re-import, a Category fix), unlike bin_counts
 // which changes constantly while people are actively counting.
 function reloadItems(rows) {
+  // purchase_rate is local-only (see HEADER_ALIASES.purchase_rate / Import) — the server never knows
+  // about it (not in FIELDS), so `rows` here can never carry it. Read it back out before the DELETE
+  // below wipes the table, and restore it after, or every server-driven reload (this runs on every
+  // items_version bump, not just rarely) would silently zero out every imported rate.
+  const savedRates = new Map(query('SELECT id, purchase_rate FROM items WHERE purchase_rate > 0').map((r) => [r.id, r.purchase_rate]));
   // bin_counts.item_id is ON DELETE CASCADE against items — without turning that off here, clearing
   // and refilling the items table would wipe out every bin count along with it before the re-insert
   // below puts the (same) item rows back.
@@ -1689,6 +1694,11 @@ function reloadItems(rows) {
   db.exec('BEGIN');
   db.exec('DELETE FROM items');
   insertItemRows(db, rows);
+  if (savedRates.size) {
+    const st = db.prepare('UPDATE items SET purchase_rate = ? WHERE id = ?');
+    for (const [id, rate] of savedRates) st.run([rate, id]);
+    st.free();
+  }
   recomputeSessionPhysicalStock(db);
   db.exec('COMMIT');
   db.exec('PRAGMA foreign_keys = ON;');
