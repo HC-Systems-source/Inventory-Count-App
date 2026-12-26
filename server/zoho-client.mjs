@@ -7,10 +7,28 @@ export function createZohoClient(env = process.env) {
     ZOHO_API_DOMAIN = 'https://www.zohoapis.com', ZOHO_ACCOUNTS_DOMAIN = 'https://accounts.zoho.com',
   } = env;
 
+  // Railway's network can leave a fetch() to Zoho hanging with no error at all if the endpoint
+  // never responds; every call here gets a hard deadline so a stuck request fails loudly instead
+  // of hanging the whole HTTP request (and the client's connection) indefinitely.
+  const FETCH_TIMEOUT_MS = 20000;
+  async function fetchWithTimeout(url, opts) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      return await fetch(url, { ...opts, signal: controller.signal });
+    } catch (ex) {
+      if (ex.name === 'AbortError') throw new Error(`Timed out after ${FETCH_TIMEOUT_MS}ms calling ${url}`);
+      throw ex;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   let token = null;
   async function getAccessToken(forceRefresh = false) {
     if (token && !forceRefresh) return token;
-    const res = await fetch(`${ZOHO_ACCOUNTS_DOMAIN}/oauth/v2/token`, {
+    console.log('[zoho] fetching access token...');
+    const res = await fetchWithTimeout(`${ZOHO_ACCOUNTS_DOMAIN}/oauth/v2/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -20,6 +38,7 @@ export function createZohoClient(env = process.env) {
     });
     const json = await res.json();
     if (!json.access_token) throw new Error(`Zoho auth failed: ${JSON.stringify(json)}`);
+    console.log('[zoho] access token obtained');
     return (token = json.access_token);
   }
 
@@ -34,10 +53,12 @@ export function createZohoClient(env = process.env) {
   async function call(path, opts = {}, attempt = 0, triedRefresh = false) {
     const t = await getAccessToken();
     const url = `${ZOHO_API_DOMAIN}${path}${path.includes('?') ? '&' : '?'}organization_id=${ZOHO_ORG_ID}`;
-    const res = await fetch(url, {
+    console.log(`[zoho] -> ${opts.method || 'GET'} ${path}`);
+    const res = await fetchWithTimeout(url, {
       ...opts,
       headers: { Authorization: `Zoho-oauthtoken ${t}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
     });
+    console.log(`[zoho] <- ${res.status} ${path}`);
     if (res.status === 401 && !triedRefresh) {
       await getAccessToken(true);
       return call(path, opts, attempt, true);

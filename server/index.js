@@ -796,6 +796,7 @@ const MERGE_PHASE_IDS = [
 // client sees hasMore: false. The client accumulates both phases' result arrays into one combined
 // result and renders it exactly once, at the end, exactly as if this had all been one request.
 app.post('/api/create-opening-stock', async (req, res, next) => {
+  console.log(`[opening-stock] request received: phase=${req.body?.phase} warehouse=${req.body?.warehouse} offset=${req.body?.offset} limit=${req.body?.limit} commit=${req.body?.commit}`);
   if (OPENING_STOCK_LOCKED) {
     return res.status(403).json({
       error: 'Opening Stock push is locked after cutover (OPENING_STOCK_LOCKED=1). Use Cycle Count / End-of-Month Count to generate Inventory Adjustments.',
@@ -921,6 +922,7 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
     const excludeMergeSql = `and i.id <> all($${whParams.length}::bigint[])`;
     const limitParamIdx = whParams.length + 1;
     const offsetParamIdx = whParams.length + 2;
+    console.log('[opening-stock] page phase: running db query...');
     const { rows } = await pool.query(`
       select i.id, i.item_name, i.sku, i.warehouse, i.category, i.physical_stock, i.source,
              i.zoho_check_status, i.zoho_check_name,
@@ -935,11 +937,15 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
       order by i.id
       limit $${limitParamIdx} offset $${offsetParamIdx}
     `, [...whParams, limit, offset]);
+    console.log(`[opening-stock] page phase: db query done, ${rows.length} rows`);
 
     const totalItems = rows.length ? Number(rows[0].total_items) : 0;
     const { needsCheck, toSync } = triageItems(rows, result);
+    console.log(`[opening-stock] page phase: syncing ${toSync.length} items to zoho...`);
     await syncItemsToZoho(toSync, { zoho, commit, targetWarehouse, result });
+    console.log('[opening-stock] page phase: sync done, checking manual items...');
     await checkManualItems(needsCheck, zoho, result);
+    console.log('[opening-stock] page phase: done, responding');
 
     res.json({
       ...result,
