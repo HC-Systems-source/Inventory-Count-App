@@ -108,6 +108,15 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
+// Read-only view of CUSTOMIZED_ITEM_MERGE_MAP, so the Zoho Opening Balance CSV export (client-side,
+// in ItemChecker.html) can fold the same manual "+ Add Item" rows into their one real Zoho item the
+// live push already does — without a second, hand-kept copy of this mapping drifting out of sync
+// with the real one above. Target is either a local item id (number) or a brand-new Zoho SKU text
+// with no local catalog row yet (string) — the client tells them apart by typeof, same as here.
+app.get('/api/merge-map', (req, res) => {
+  res.json({ merge: [...CUSTOMIZED_ITEM_MERGE_MAP.entries()].map(([manualId, target]) => ({ manualId, target })) });
+});
+
 // Three independent counters (see schema.sql) so a device only has to reload whichever table
 // actually changed, instead of always refetching the whole item catalog too.
 app.get('/api/version', async (req, res, next) => {

@@ -3885,23 +3885,90 @@ function itemsSheet(rows, boolActive) {
 const ZOHO_OB_HEADERS = ['Item Name', 'SKU', 'Opening Stock', 'Opening Stock Value', 'TrackSerialNumber',
   'Track Batches', 'Enable Bin Tracking', 'Location Name', 'Batch Reference#', 'Manufacturer Batch#',
   'Manufactured Date', 'Expiry Date', 'Quantity In', 'Bin Name', 'Bin Quantity', 'Serial Numbers'];
+// Cache of CUSTOMIZED_ITEM_MERGE_MAP (see server/index.js), fetched lazily on first use — a plain
+// GET with no live Zoho call, so it works even while Zoho's own API quota is exhausted. null until
+// loaded; loadMergeMap() below fills it and re-renders the preview if it's already open.
+let mergeMapCache = null;
+async function loadMergeMap() {
+  if (mergeMapCache) return mergeMapCache;
+  try {
+    const r = await apiFetch('/api/merge-map');
+    mergeMapCache = r.merge || [];
+  } catch {
+    mergeMapCache = []; // offline / can't reach server — export still works, just without folding
+  }
+  return mergeMapCache;
+}
 function zohoOpeningBalanceRows(warehouseFilter = 'ALL') {
-  // Matches /api/create-opening-stock: only submitted, Counter=Verifier matched, non-manual items.
-  // "Reserved for SO" stock still counts as Opening Stock unchanged. For binless warehouses
+  // Matches /api/create-opening-stock: submitted, Counter=Verifier matched items, PLUS any manual
+  // "+ Add Item" row mapped in CUSTOMIZED_ITEM_MERGE_MAP (see loadMergeMap) folded into its one real
+  // Zoho item below — every other manual item still has nothing in Zoho to match by SKU, so stays
+  // excluded. "Reserved for SO" stock still counts as Opening Stock unchanged. For binless warehouses
   // (HC WH2 SPEAKER), collapse multiple count rows into a single warehouse-level row per SKU.
   const wh = warehouseFilter && warehouseFilter !== 'ALL' ? warehouseFilter : '';
   const whereWh = wh ? `AND LOWER(TRIM(COALESCE(NULLIF(bc.warehouse, ''), i.warehouse))) = LOWER(?)` : '';
-  const raw = query(`SELECT i.item_name, i.sku, COALESCE(NULLIF(bc.warehouse, ''), i.warehouse) AS warehouse, i.physical_stock, i.purchase_rate, bc.bin_location, bc.verifier_count, bc.commitment_type, bc.commitment_qty
+  const mergeIds = (mergeMapCache || []).map((m) => m.manualId);
+  const mergeIdsSql = mergeIds.length ? `OR i.id IN (${mergeIds.map(() => '?').join(',')})` : '';
+  const raw = query(`SELECT i.id, i.item_name, i.sku, COALESCE(NULLIF(bc.warehouse, ''), i.warehouse) AS warehouse, i.physical_stock, i.purchase_rate, bc.bin_location, bc.verifier_count, bc.commitment_type, bc.commitment_qty
                      FROM bin_counts bc JOIN items i ON i.id = bc.item_id
                      WHERE bc.submitted = 1
                        AND bc.counter_count IS NOT NULL
                        AND bc.verifier_count IS NOT NULL
                        AND bc.counter_count = bc.verifier_count
-                       AND i.source <> 'manual'
+                       AND (i.source <> 'manual' ${mergeIdsSql})
                        ${whereWh}
-                     ORDER BY i.item_name COLLATE NOCASE, i.sku, bc.bin_location`, wh ? [wh] : []);
+                     ORDER BY i.item_name COLLATE NOCASE, i.sku, bc.bin_location`, [...mergeIds, ...(wh ? [wh] : [])]);
+  // Fold each mapped manual row's bins into its target (existing local item by id, or a brand-new
+  // Zoho SKU with no local catalog row at all yet — see CUSTOMIZED_ITEM_MERGE_MAP) before any of the
+  // per-warehouse/per-bin logic below, exactly like the live push does server-side.
+  // sku|warehouse keys that had a manual row folded into them — their own physical_stock (as
+  // carried on whichever row supplied the id/item_name/sku above) no longer reflects the combined
+  // total once a manual item's bins are added in, so the ALL-warehouses export (which otherwise
+  // trusts physical_stock as-is) needs these recomputed by summing verifier_count same as the
+  // per-warehouse path already does for every row.
+  const mergedKeys = new Set();
+  if (mergeMapCache?.length) {
+    const byId = new Map(raw.map((r) => [r.id, r]));
+    const bySku = new Map(raw.map((r) => [String(r.sku || '').trim().toLowerCase(), r]));
+    const mergedAwayIds = new Set();
+    for (const { manualId, target } of mergeMapCache) {
+      const manualRows = raw.filter((r) => r.id === manualId);
+      if (!manualRows.length) continue;
+      const isSkuTarget = typeof target === 'string';
+      const targetKey = isSkuTarget ? target.trim().toLowerCase() : target;
+      let targetTemplate = isSkuTarget ? bySku.get(targetKey) : byId.get(targetKey);
+      if (!targetTemplate && !isSkuTarget) {
+        // Numeric target has no submitted bins of its own yet in this result set — the full local
+        // catalog (synced down whole, not just bin_counts) still has its own item_name/sku row, same
+        // as the server's own fresh DB lookup for this same case.
+        const full = query('SELECT id, item_name, sku, purchase_rate FROM items WHERE id = ?', [targetKey])[0];
+        if (full) { targetTemplate = full; byId.set(targetKey, full); }
+      }
+      if (!targetTemplate) {
+        if (!isSkuTarget) continue; // target item id doesn't exist in the local catalog at all — skip rather than guess
+        // Brand-new Zoho item with no local catalog row at all yet (see CUSTOMIZED_ITEM_MERGE_MAP) —
+        // synthesize one row per manual bin, same item_name/sku, rate left at the 1.00 CSV fallback.
+        for (const m of manualRows) {
+          const synth = { ...m, id: `sku:${target}`, item_name: target, sku: target, physical_stock: 0, purchase_rate: 0 };
+          raw.push(synth);
+          bySku.set(targetKey, synth);
+          mergedKeys.add(`${target.toLowerCase()}|${String(m.warehouse).toLowerCase()}`);
+        }
+        mergedAwayIds.add(manualId);
+        continue;
+      }
+      for (const m of manualRows) {
+        raw.push({ ...m, id: targetTemplate.id, item_name: targetTemplate.item_name, sku: targetTemplate.sku });
+        mergedKeys.add(`${String(targetTemplate.sku).toLowerCase()}|${String(m.warehouse).toLowerCase()}`);
+      }
+      mergedAwayIds.add(manualId);
+    }
+    for (let i = raw.length - 1; i >= 0; i--) {
+      if (mergedAwayIds.has(raw[i].id)) raw.splice(i, 1);
+    }
+  }
   const whTotals = new Map();
-  if (wh) {
+  if (wh || mergedKeys.size) {
     for (const r of raw) {
       const k = `${String(r.sku).toLowerCase()}|${String(r.warehouse).toLowerCase()}`;
       whTotals.set(k, (whTotals.get(k) || 0) + Number(r.verifier_count || 0));
@@ -3911,7 +3978,7 @@ function zohoOpeningBalanceRows(warehouseFilter = 'ALL') {
   const binlessSeen = new Map();
   for (const r of raw) {
     const skuWhKey = `${String(r.sku).toLowerCase()}|${String(r.warehouse).toLowerCase()}`;
-    const totalForRow = wh ? (whTotals.get(skuWhKey) ?? Number(r.verifier_count || 0)) : r.physical_stock;
+    const totalForRow = (wh || mergedKeys.has(skuWhKey)) ? (whTotals.get(skuWhKey) ?? Number(r.verifier_count || 0)) : r.physical_stock;
     if (!warehouseHasBins(r.warehouse)) {
       const existing = binlessSeen.get(skuWhKey);
       if (existing) {
@@ -3970,12 +4037,13 @@ function renderZohoPreviewRows() {
     </tr>`).join('');
   return true;
 }
-function openZohoPreview() {
+async function openZohoPreview() {
   const s = currentSessionObj();
   if (ONLINE && s && s.mode !== 'opening_stock') {
     toast('Switch to the Opening Stock session to export Zoho Opening Balance CSV — Cycle/EOM sessions use Generate Inventory Adjustment.', 'warn');
     return;
   }
+  await loadMergeMap(); // before the emptiness check below, so a merge-only warehouse isn't misreported as empty
   if (!zohoOpeningBalanceRows('ALL').length) { toast('No submitted bin counts to export yet.', 'error'); return; }
   if ($('#zohoPreviewWarehouse')) $('#zohoPreviewWarehouse').value = 'ALL';
   $('#zohoPreviewEnsureBinsResult').className = 'hidden';
