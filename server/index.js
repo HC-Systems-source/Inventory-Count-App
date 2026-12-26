@@ -778,6 +778,49 @@ const MERGE_PHASE_IDS = [
   ...[...CUSTOMIZED_ITEM_MERGE_MAP.values()].filter((v) => typeof v === 'number'),
 ];
 
+// Creates, in Zoho, every bin name that submitted counting for a warehouse uses but Zoho doesn't
+// have yet — a standalone pass with no item sync or opening-stock write at all, for the manual CSV
+// upload path (Export -> Zoho Opening Balance): Zoho's own CSV import rejects a row outright
+// ("Invalid value passed for bin Name") if its Bin Name isn't already a real bin there, unlike the
+// live API push above, which creates a missing bin inline as part of pushing that item. Reuses the
+// exact same resolveOrCreateStorage()/zoneForBin() logic as that push, just run once per distinct
+// (warehouse, category, bin name) instead of once per item — a warehouse has at most a few hundred
+// distinct bins (HC WH3 BAESA has 265+), far fewer than its items, so this safely runs as one pass
+// with no pagination needed.
+app.post('/api/ensure-bins', async (req, res, next) => {
+  const wh = String(req.body?.warehouse || '').trim();
+  if (!wh || !VALID_CYCLE_WAREHOUSES.has(wh)) {
+    return res.status(400).json({ error: `Invalid warehouse "${wh}". Must be one of: ${[...VALID_CYCLE_WAREHOUSES].join(', ')}.` });
+  }
+  if (!warehouseHasBins(wh)) return res.json({ warehouse: wh, created: [], alreadyExisted: [], failed: [] });
+  try {
+    const { rows } = await pool.query(`
+      select distinct coalesce(nullif(i.category, ''), 'Default Zone') as category,
+             trim(bc.bin_location) as bin_name
+      from bin_counts bc join items i on i.id = bc.item_id
+      join count_sessions cs on cs.id = bc.session_id and cs.mode = 'opening_stock'
+      where bc.submitted = 1 and i.source <> 'manual' and trim(coalesce(bc.bin_location, '')) <> ''
+        and lower(trim(coalesce(nullif(bc.warehouse, ''), i.warehouse))) = lower($1)
+      order by bin_name
+    `, [wh]);
+    const zoho = zohoClient;
+    const locationId = await zoho.resolveLocationId(wh);
+    if (!locationId) return res.status(400).json({ error: `Warehouse "${wh}" not found in Zoho.` });
+    const created = [], alreadyExisted = [], failed = [];
+    for (const { category, bin_name } of rows) {
+      const zoneName = zoneForBin(wh, category, bin_name);
+      try {
+        const r = await zoho.resolveOrCreateStorage(locationId, zoneName, bin_name, true);
+        if (r.noZone) { failed.push({ bin: bin_name, zone: zoneName, error: `Zone "${zoneName}" not found in Zoho.` }); continue; }
+        (r.created ? created : alreadyExisted).push({ bin: bin_name, zone: zoneName });
+      } catch (ex) {
+        failed.push({ bin: bin_name, zone: zoneName, error: ex.message });
+      }
+    }
+    res.json({ warehouse: wh, created, alreadyExisted, failed });
+  } catch (ex) { next(ex); }
+});
+
 // Pushes Opening Stock to Zoho for every item with at least one submitted bin count, EXCEPT:
 // manually-added items (source = 'manual' — not from the official Zoho/CSV catalog, so there's
 // nothing in Zoho to match by SKU) and any item with a submitted bin where Counter and Verifier

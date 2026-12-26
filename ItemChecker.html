@@ -625,10 +625,12 @@
         <tbody id="zohoPreviewBody"></tbody>
       </table>
     </div>
+    <p id="zohoPreviewEnsureBinsResult" class="hidden px-5 pb-2 text-xs"></p>
     <div class="flex items-center justify-between gap-3 border-t border-slate-100 px-5 py-3">
-      <p class="text-xs text-slate-400">Opening Stock Value left blank · TrackSerialNumber / Track Batches = FALSE · Enable Bin Tracking = TRUE</p>
+      <p class="text-xs text-slate-400">Opening Stock Value = item's Purchase Rate (1.00 if not on file) · TrackSerialNumber / Track Batches = FALSE · Enable Bin Tracking = TRUE</p>
       <div class="flex shrink-0 gap-2">
         <button type="button" data-close class="rounded-lg px-4 py-2 text-sm hover:bg-slate-100">Close</button>
+        <button type="button" id="zohoPreviewEnsureBins" class="rounded-lg border border-teal-700 px-4 py-2 text-sm font-semibold text-teal-700 hover:bg-teal-50">Create missing bins in Zoho</button>
         <button type="button" id="zohoPreviewDownload" class="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800">Download CSV</button>
       </div>
     </div>
@@ -1315,6 +1317,11 @@ function ensureSchema(d) {
   if (!cols.includes('has_box_photo')) d.exec('ALTER TABLE items ADD COLUMN has_box_photo INTEGER NOT NULL DEFAULT 0');
   if (!cols.includes('has_item_photo')) d.exec('ALTER TABLE items ADD COLUMN has_item_photo INTEGER NOT NULL DEFAULT 0');
   if (!cols.includes('stock_pool')) d.exec(`ALTER TABLE items ADD COLUMN stock_pool TEXT NOT NULL DEFAULT 'no_stock' CHECK (stock_pool IN ('with_stock','no_stock'))`);
+  // Zoho's own Purchase Rate, imported from a Zoho Items export (see HEADER_ALIASES.purchase_rate)
+  // so the Zoho Opening Balance CSV export can fill in a real "Opening Stock Value" per item without
+  // any live Zoho API call. 0 means "not imported/unknown" (same as Zoho having none set) — the CSV
+  // export falls back to 1.00 for those rows, matching the live push's own placeholder-rate fallback.
+  if (!cols.includes('purchase_rate')) d.exec('ALTER TABLE items ADD COLUMN purchase_rate REAL NOT NULL DEFAULT 0 CHECK (purchase_rate >= 0)');
   const bcCols = d.exec('PRAGMA table_info(bin_counts)')[0].values.map((c) => c[1]);
   if (!bcCols.includes('submitted')) d.exec('ALTER TABLE bin_counts ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0');
   if (!bcCols.includes('session_id')) d.exec('ALTER TABLE bin_counts ADD COLUMN session_id INTEGER');
@@ -3841,7 +3848,7 @@ function zohoOpeningBalanceRows(warehouseFilter = 'ALL') {
   // (HC WH2 SPEAKER), collapse multiple count rows into a single warehouse-level row per SKU.
   const wh = warehouseFilter && warehouseFilter !== 'ALL' ? warehouseFilter : '';
   const whereWh = wh ? `AND LOWER(TRIM(COALESCE(NULLIF(bc.warehouse, ''), i.warehouse))) = LOWER(?)` : '';
-  const raw = query(`SELECT i.item_name, i.sku, COALESCE(NULLIF(bc.warehouse, ''), i.warehouse) AS warehouse, i.physical_stock, bc.bin_location, bc.verifier_count, bc.commitment_type, bc.commitment_qty
+  const raw = query(`SELECT i.item_name, i.sku, COALESCE(NULLIF(bc.warehouse, ''), i.warehouse) AS warehouse, i.physical_stock, i.purchase_rate, bc.bin_location, bc.verifier_count, bc.commitment_type, bc.commitment_qty
                      FROM bin_counts bc JOIN items i ON i.id = bc.item_id
                      WHERE bc.submitted = 1
                        AND bc.counter_count IS NOT NULL
@@ -3881,11 +3888,14 @@ function exportZohoOpeningBalance() {
   const wh = $('#zohoPreviewWarehouse')?.value || 'ALL';
   const rows = zohoOpeningBalanceRows(wh);
   if (!rows.length) { toast(wh === 'ALL' ? 'No submitted bin counts to export yet.' : `No submitted matched counts for ${wh}.`, 'error'); return; }
-  // Opening Stock Value is left blank — we don't track unit cost, so Zoho fills it in from the
-  // item's own Purchase Price during import.
+  // Opening Stock Value (rate) comes from the item's own imported Purchase Rate (see
+  // HEADER_ALIASES.purchase_rate / Import) — Zoho's CSV import requires a positive value here and
+  // won't fill it in from the item's own Purchase Price the way a plain API push does. Falls back to
+  // the same 1.00 placeholder the live push uses for an item with no real rate on file.
   const aoa = [ZOHO_OB_HEADERS, ...rows.map((r) => {
     const hasBins = warehouseHasBins(r.warehouse);
-    return [r.item_name, r.sku, r.physical_stock, '', 'FALSE', 'FALSE',
+    const rate = Number(r.purchase_rate) > 0 ? Number(r.purchase_rate) : 1;
+    return [r.item_name, r.sku, r.physical_stock, rate.toFixed(2), 'FALSE', 'FALSE',
       hasBins ? 'TRUE' : 'FALSE', r.warehouse, '', '', '', '', '',
       hasBins ? r.bin_location : '', hasBins ? r.verifier_count : '', ''];
   })];
@@ -3925,11 +3935,43 @@ function openZohoPreview() {
   }
   if (!zohoOpeningBalanceRows('ALL').length) { toast('No submitted bin counts to export yet.', 'error'); return; }
   if ($('#zohoPreviewWarehouse')) $('#zohoPreviewWarehouse').value = 'ALL';
+  $('#zohoPreviewEnsureBinsResult').className = 'hidden';
   renderZohoPreviewRows();
   openModal('#zohoPreviewModal');
 }
-$('#zohoPreviewWarehouse')?.addEventListener('change', renderZohoPreviewRows);
+$('#zohoPreviewWarehouse')?.addEventListener('change', () => {
+  $('#zohoPreviewEnsureBinsResult').className = 'hidden';
+  renderZohoPreviewRows();
+});
 $('#zohoPreviewDownload').addEventListener('click', () => { exportZohoOpeningBalance(); closeModal('#zohoPreviewModal'); });
+$('#zohoPreviewEnsureBins')?.addEventListener('click', async () => {
+  const wh = $('#zohoPreviewWarehouse')?.value || 'ALL';
+  const out = $('#zohoPreviewEnsureBinsResult');
+  const btn = $('#zohoPreviewEnsureBins');
+  if (wh === 'ALL') { toast('Pick one warehouse first — bins are created per warehouse.', 'warn'); return; }
+  btn.disabled = true;
+  btn.textContent = 'Creating…';
+  out.className = 'px-5 pb-2 text-xs text-slate-500';
+  out.textContent = `Checking/creating bins for ${wh} in Zoho…`;
+  try {
+    const r = await apiFetch('/api/ensure-bins', { method: 'POST', body: JSON.stringify({ warehouse: wh }) });
+    const parts = [];
+    if (r.created.length) parts.push(`${fmt(r.created.length)} bin${r.created.length === 1 ? '' : 's'} created`);
+    if (r.alreadyExisted.length) parts.push(`${fmt(r.alreadyExisted.length)} already existed`);
+    if (r.failed.length) parts.push(`${fmt(r.failed.length)} failed`);
+    out.className = `px-5 pb-2 text-xs ${r.failed.length ? 'text-red-600' : 'text-emerald-700'}`;
+    out.textContent = parts.length ? parts.join(' · ') : 'No bins to check for this warehouse.';
+    if (r.failed.length) {
+      out.textContent += ': ' + r.failed.map((f) => `${f.bin} (${f.error})`).join('; ');
+    }
+  } catch (ex) {
+    out.className = 'px-5 pb-2 text-xs text-red-600';
+    out.textContent = `Could not create bins: ${ex.message}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Create missing bins in Zoho';
+  }
+});
 
 // ---------- Create Opening Stock (Zoho API) ----------
 // Server-side equivalent of zoho-sync.mjs, triggered from the web app instead of a terminal.
@@ -4618,6 +4660,7 @@ const HEADER_ALIASES = {
   bin_location: ['binlocation', 'cfloc', 'loc', 'location', 'binname', 'bin'],
   category: ['categoryname', 'category'],
   active: ['active', 'isactive', 'status'],
+  purchase_rate: ['purchaserate', 'purchaseprice', 'cost', 'unitcost'],
 };
 const normHeader = (h) => String(h ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -4683,12 +4726,18 @@ function importItems(rows) {
 
       const exists = !!findSku(sku);
       const text = (f) => String(get(row, f)).trim();
+      // A positive Purchase Rate in the file is kept (0/blank never overwrites an already-known real
+      // rate, same reasoning as item_ref/warehouse/etc. above — a file without this column, or with
+      // it blank for this row, shouldn't erase what's already on record).
+      const rateRaw = Number(String(get(row, 'purchase_rate')).replace(/[^0-9.]/g, ''));
+      const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : null;
+      const setRate = rate !== null ? 'purchase_rate = excluded.purchase_rate, ' : '';
       // physical_stock is never imported — it's always derived from counted bin entries (see SCHEMA triggers).
-      exec(`INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, category, active)
-            VALUES (?,?,?,?,?,?,?)
-            ON CONFLICT(sku) DO UPDATE SET item_name = excluded.item_name, ${setRef}
+      exec(`INSERT INTO items (item_name, sku, item_ref, warehouse, bin_location, category, active, purchase_rate)
+            VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT(sku) DO UPDATE SET item_name = excluded.item_name, ${setRef}${setRate}
               active = excluded.active`,
-        [name, sku, text('item_ref'), text('warehouse'), text('bin_location'), text('category'), active]);
+        [name, sku, text('item_ref'), text('warehouse'), text('bin_location'), text('category'), active, rate ?? 0]);
       exists ? updated++ : added++;
     }
     db.exec('COMMIT');
