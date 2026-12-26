@@ -133,7 +133,7 @@ export function createZohoClient(env = process.env) {
     return locationCache.get(warehouseName);
   }
 
-  async function resolveStorageId(locationId, binName) {
+  async function ensureStorageCache(locationId) {
     if (!storageCacheByLocation.has(locationId)) {
       // A warehouse can have hundreds of bins (ours has 265+ under HC WH3 BAESA) — the API caps
       // each page at 200, so a single unpaginated call silently misses later zones.
@@ -148,7 +148,19 @@ export function createZohoClient(env = process.env) {
       }
       storageCacheByLocation.set(locationId, map);
     }
-    return storageCacheByLocation.get(locationId).get(String(binName || '').trim().toLowerCase());
+    return storageCacheByLocation.get(locationId);
+  }
+
+  async function resolveStorageId(locationId, binName) {
+    const map = await ensureStorageCache(locationId);
+    return map.get(String(binName || '').trim().toLowerCase());
+  }
+
+  // List-only — no create, so safe to call even to just preview what already exists (e.g. filtering
+  // the Bins CSV export down to genuinely new bins without writing anything).
+  async function listExistingBinNames(locationId) {
+    const map = await ensureStorageCache(locationId);
+    return new Set(map.keys());
   }
 
   async function resolveZoneId(locationId, zoneName) {
@@ -241,6 +253,7 @@ export function createZohoClient(env = process.env) {
 
   return {
     call, resolveLocationId, resolveStorageId, resolveZoneId, createStorageLocation,
-    resolveOrCreateStorage, findItemBySku, listItemStorages, enableBinTracking, pushOpeningStock,
+    resolveOrCreateStorage, findItemBySku, listItemStorages, listExistingBinNames,
+    enableBinTracking, pushOpeningStock,
   };
 }

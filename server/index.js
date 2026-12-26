@@ -796,17 +796,24 @@ const MERGE_PHASE_IDS = [
 // (warehouse, category, bin name) instead of once per item — a warehouse has at most a few hundred
 // distinct bins (HC WH3 BAESA has 265+), far fewer than its items, so this safely runs as one pass
 // with no pagination needed.
-// Same distinct (warehouse, category, bin) discovery as /api/ensure-bins below, but with zero Zoho
-// calls at all — just the local query plus the same zoneForBin() mapping — so it works even while
+// Same distinct (warehouse, category, bin) discovery as /api/ensure-bins below, but with no Zoho
+// write at all — just the local query plus the same zoneForBin() mapping, so it works even while
 // Zoho's own API call quota is exhausted (see /api/ensure-bins' own comment). Matches the columns of
 // Zoho's own Bins import template (Bin Name, Warehouse Name, Status, Zone Name, Description) so the
 // CSV this produces can be uploaded there directly, same idea as the Opening Balance CSV export.
+//
+// Also marks each row existsInZoho via one list-only call per warehouse (listExistingBinNames —
+// /inventory/v1/storagelocations, same as /api/ensure-bins already pages through, just without ever
+// calling resolveOrCreateStorage's create step) so the preview/CSV can tell a genuinely new bin apart
+// from one already in Zoho. Best-effort: if that call fails for any reason (quota exhausted, Zoho
+// down, warehouse not yet in Zoho), every row's existsInZoho is just left null rather than failing
+// the whole preview — the CSV itself still works the same either way, this only adds information.
 app.get('/api/bins-csv-preview', async (req, res, next) => {
   const wh = String(req.query?.warehouse || '').trim();
   if (!wh || !VALID_CYCLE_WAREHOUSES.has(wh)) {
     return res.status(400).json({ error: `Invalid warehouse "${wh}". Must be one of: ${[...VALID_CYCLE_WAREHOUSES].join(', ')}.` });
   }
-  if (!warehouseHasBins(wh)) return res.json({ warehouse: wh, rows: [] });
+  if (!warehouseHasBins(wh)) return res.json({ warehouse: wh, rows: [], zohoCheck: 'not_applicable' });
   try {
     const { rows } = await pool.query(`
       select distinct coalesce(nullif(i.category, ''), 'Default Zone') as category,
@@ -817,10 +824,20 @@ app.get('/api/bins-csv-preview', async (req, res, next) => {
         and lower(trim(coalesce(nullif(bc.warehouse, ''), i.warehouse))) = lower($1)
       order by bin_name
     `, [wh]);
+    let existingBinNames = null, zohoCheck = 'skipped';
+    try {
+      const locationId = await zohoClient.resolveLocationId(wh);
+      if (locationId) { existingBinNames = await zohoClient.listExistingBinNames(locationId); zohoCheck = 'ok'; }
+      else zohoCheck = 'warehouse_not_found';
+    } catch (ex) {
+      zohoCheck = 'failed';
+      console.log(`[bins-csv-preview] Zoho existing-bin check failed for ${wh}: ${ex.message}`);
+    }
     const out = rows.map(({ category, bin_name }) => ({
       bin_name, warehouse: wh, zone: zoneForBin(wh, category, bin_name),
+      existsInZoho: existingBinNames ? existingBinNames.has(bin_name.trim().toLowerCase()) : null,
     }));
-    res.json({ warehouse: wh, rows: out });
+    res.json({ warehouse: wh, rows: out, zohoCheck });
   } catch (ex) { next(ex); }
 });
 

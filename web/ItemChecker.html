@@ -665,13 +665,14 @@
             <th class="px-3 py-1.5">Bin Name</th>
             <th class="px-3 py-1.5">Warehouse Name</th>
             <th class="px-3 py-1.5">Zone Name</th>
+            <th class="px-3 py-1.5">In Zoho?</th>
           </tr>
         </thead>
         <tbody id="zohoBinsPreviewBody"></tbody>
       </table>
     </div>
     <div class="flex items-center justify-between gap-3 border-t border-slate-100 px-5 py-3">
-      <p class="text-xs text-slate-400">Status = Active · Description left blank · a bin already in Zoho is harmless to re-import</p>
+      <p class="text-xs text-slate-400">Status = Active · Description left blank · download includes only bins marked New (or all, if the Zoho check couldn't run)</p>
       <div class="flex shrink-0 gap-2">
         <button type="button" data-close class="rounded-lg px-4 py-2 text-sm hover:bg-slate-100">Close</button>
         <button type="button" id="zohoBinsPreviewDownload" class="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800">Download CSV</button>
@@ -4085,11 +4086,15 @@ $('#zohoPreviewEnsureBins')?.addEventListener('click', async () => {
 });
 
 // Zoho's own Bins import template columns (see sample_bins.csv) — Status is always 'Active' and
-// Description is always left blank, since neither is tracked locally; a bin already in Zoho is
-// harmless to re-import, so this doesn't need to check what already exists there first the way
-// "Create missing bins in Zoho" does.
+// Description is always left blank, since it isn't tracked locally. existsInZoho (see
+// /api/bins-csv-preview) comes from one list-only Zoho call per warehouse — never a write — so a
+// bin already in Zoho can be shown and left out of the download, instead of just trusting Zoho's own
+// import to skip it silently. null means that check itself failed (e.g. Zoho's API quota exhausted)
+// — the export still works the same either way, exportZohoBins() just can't tell new bins apart from
+// existing ones in that case, so it includes everything, same as before this check existed.
 const ZOHO_BINS_HEADERS = ['Bin Name', 'Warehouse Name', 'Status', 'Zone Name', 'Description'];
 let zohoBinsPreviewRows = [];
+let zohoBinsCheckOk = false;
 async function loadZohoBinsPreview() {
   const wh = $('#zohoBinsPreviewWarehouse')?.value || 'HC WH3 BAESA';
   $('#zohoBinsPreviewSummary').textContent = 'Loading…';
@@ -4098,17 +4103,23 @@ async function loadZohoBinsPreview() {
   try {
     const r = await apiFetch(`/api/bins-csv-preview?warehouse=${encodeURIComponent(wh)}`);
     zohoBinsPreviewRows = r.rows || [];
+    zohoBinsCheckOk = r.zohoCheck === 'ok';
     if (!zohoBinsPreviewRows.length) {
       $('#zohoBinsPreviewSummary').textContent = `No submitted bins for ${wh} yet.`;
       return;
     }
     $('#zohoBinsPreviewDownload').disabled = false;
-    $('#zohoBinsPreviewSummary').textContent = `${wh} · ${fmt(zohoBinsPreviewRows.length)} bin${zohoBinsPreviewRows.length === 1 ? '' : 's'}`;
+    const newCount = zohoBinsPreviewRows.filter((r) => r.existsInZoho === false).length;
+    const checkNote = zohoBinsCheckOk
+      ? ` · ${fmt(newCount)} new, ${fmt(zohoBinsPreviewRows.length - newCount)} already in Zoho`
+      : ' · could not check Zoho (showing all)';
+    $('#zohoBinsPreviewSummary').textContent = `${wh} · ${fmt(zohoBinsPreviewRows.length)} bin${zohoBinsPreviewRows.length === 1 ? '' : 's'}${checkNote}`;
     $('#zohoBinsPreviewBody').innerHTML = zohoBinsPreviewRows.map((r) => `
       <tr class="border-b border-slate-100">
         <td class="px-3 py-1.5">${esc(r.bin_name)}</td>
         <td class="px-3 py-1.5">${esc(r.warehouse)}</td>
         <td class="px-3 py-1.5">${esc(r.zone)}</td>
+        <td class="px-3 py-1.5">${r.existsInZoho === true ? '<span class="text-slate-400">Already in Zoho</span>' : r.existsInZoho === false ? '<span class="font-medium text-teal-700">New</span>' : '<span class="text-slate-400">—</span>'}</td>
       </tr>`).join('');
   } catch (ex) {
     $('#zohoBinsPreviewSummary').textContent = `Could not load: ${ex.message}`;
@@ -4117,10 +4128,14 @@ async function loadZohoBinsPreview() {
 function exportZohoBins() {
   const wh = $('#zohoBinsPreviewWarehouse')?.value || 'HC WH3 BAESA';
   if (!zohoBinsPreviewRows.length) { toast('No bins to export for this warehouse.', 'error'); return; }
-  const aoa = [ZOHO_BINS_HEADERS, ...zohoBinsPreviewRows.map((r) => [r.bin_name, r.warehouse, 'Active', r.zone, ''])];
+  // Only filter down to new bins when the Zoho check actually succeeded for every row — a mix of
+  // real false/null existsInZoho would otherwise silently drop bins we simply failed to check.
+  const rowsToExport = zohoBinsCheckOk ? zohoBinsPreviewRows.filter((r) => r.existsInZoho === false) : zohoBinsPreviewRows;
+  if (!rowsToExport.length) { toast(`All ${fmt(zohoBinsPreviewRows.length)} bins for ${wh} already exist in Zoho — nothing new to export.`); return; }
+  const aoa = [ZOHO_BINS_HEADERS, ...rowsToExport.map((r) => [r.bin_name, r.warehouse, 'Active', r.zone, ''])];
   const csv = XLSX.utils.sheet_to_csv(XLSX.utils.aoa_to_sheet(aoa));
   download(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), `Zoho_Bins_${wh.replace(/[^a-z0-9]+/gi, '-')}_${today()}.csv`);
-  toast(`Exported ${fmt(zohoBinsPreviewRows.length)} bins for Zoho (${wh})`);
+  toast(`Exported ${fmt(rowsToExport.length)} bin${rowsToExport.length === 1 ? '' : 's'} for Zoho (${wh})${zohoBinsCheckOk ? '' : ' — unchecked against Zoho'}`);
 }
 function openZohoBinsPreview() {
   openModal('#zohoBinsPreviewModal');
