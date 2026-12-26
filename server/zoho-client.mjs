@@ -8,8 +8,8 @@ export function createZohoClient(env = process.env) {
   } = env;
 
   let token = null;
-  async function getAccessToken() {
-    if (token) return token;
+  async function getAccessToken(forceRefresh = false) {
+    if (token && !forceRefresh) return token;
     const res = await fetch(`${ZOHO_ACCOUNTS_DOMAIN}/oauth/v2/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -26,19 +26,26 @@ export function createZohoClient(env = process.env) {
   // Zoho Inventory caps an organization at 100 API requests/minute (HTTP 429 once exceeded) —
   // easy to hit when a warehouse push fans out many items' worth of calls. Retries a 429 with
   // exponential backoff (1s, 2s, 4s, 8s) instead of failing that item outright, since the limit is
-  // time-based and almost always clears within a few seconds.
+  // time-based and almost always clears within a few seconds. A 401 forces one fresh token fetch and
+  // retry — relevant once a client instance is reused across many requests over its process lifetime
+  // (see index.js, which creates the client once at module load, not per request) and its access
+  // token eventually expires.
   const RATE_LIMIT_RETRIES = 4;
-  async function call(path, opts = {}, attempt = 0) {
+  async function call(path, opts = {}, attempt = 0, triedRefresh = false) {
     const t = await getAccessToken();
     const url = `${ZOHO_API_DOMAIN}${path}${path.includes('?') ? '&' : '?'}organization_id=${ZOHO_ORG_ID}`;
     const res = await fetch(url, {
       ...opts,
       headers: { Authorization: `Zoho-oauthtoken ${t}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
     });
+    if (res.status === 401 && !triedRefresh) {
+      await getAccessToken(true);
+      return call(path, opts, attempt, true);
+    }
     if (res.status === 429) {
       if (attempt >= RATE_LIMIT_RETRIES) throw new Error(`Zoho API rate-limited on ${path} after ${RATE_LIMIT_RETRIES} retries.`);
       await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
-      return call(path, opts, attempt + 1);
+      return call(path, opts, attempt + 1, triedRefresh);
     }
     const json = await res.json();
     if (json.code !== 0) throw new Error(`Zoho API error on ${path}: ${JSON.stringify(json)}`);

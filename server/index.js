@@ -8,6 +8,15 @@ import { createSubsystemClient } from './subsystem-client.mjs';
 import { warehouseHasBins, zoneForBin } from './bin-zones.mjs';
 import { computeSessionVariance, packWholeItemBatches } from './variance-engine.mjs';
 
+// Created once at module load, not per request: its access token and its location/bin/zone lookup
+// caches (resolveLocationId/resolveStorageId/resolveZoneId in zoho-client.mjs) are worth keeping
+// across every /api/create-opening-stock call for the life of the process — a fresh client per
+// request forced every single call (even a small merge-phase page) to redo the OAuth token exchange
+// and re-paginate every one of HC WH3 BAESA's 265+ bins from scratch, which is what made even a
+// small page take minutes instead of seconds once chunked concurrency tried to fill that cache from
+// several items at once (zoho-client.mjs's 401 handling covers the token eventually expiring).
+const zohoClient = createZohoClient();
+
 const PORT = process.env.PORT || 3000;
 const ACCESS_CODE = process.env.ACCESS_CODE;
 // Rollback switch for the mobile-load pool split (2026-12-16): set this Railway variable to '0' to
@@ -815,7 +824,7 @@ app.post('/api/create-opening-stock', async (req, res, next) => {
     })();
 
     const result = { synced: [], mismatched: [], manual: [], skipped: [], failed: [], deletedDuplicates: [], warehouse: targetWarehouse || 'ALL', phase };
-    const zoho = createZohoClient();
+    const zoho = zohoClient;
 
     if (phase === 'merge') {
       // The small, fixed set of manual rows + their canonical Zoho-SKU targets (see MERGE_PHASE_IDS)
