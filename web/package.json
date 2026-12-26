@@ -7,7 +7,7 @@
   "engines": { "node": ">=18" },
   "scripts": {
     "sync": "node sync.mjs",
-    "start": "node serve.js"
+    "start": "node sync.mjs && node serve.js"
   },
   "dependencies": {
     "express": "^4.19.2"

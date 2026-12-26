@@ -2,7 +2,9 @@
 // static site — mirrors android-app/build-www.mjs, which does the same thing for the Android build.
 // Also copies the latest built Android debug APK alongside it, so the web app's "Download APK"
 // button always serves whatever was last built with `gradlew assembleDebug`.
-// Run this (via `npm run sync`) before every `railway up` redeploy of this service.
+// Runs automatically as part of `npm start` (see package.json) on every deploy, so a plain GitHub
+// push is enough — only run it by hand (`npm run sync`) if you want web/public/ refreshed locally
+// without starting the server.
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
