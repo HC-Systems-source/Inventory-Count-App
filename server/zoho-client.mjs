@@ -43,16 +43,47 @@ export function createZohoClient(env = process.env) {
   }
 
   // Zoho Inventory caps an organization at 100 API requests/minute (HTTP 429 once exceeded) —
-  // easy to hit when a warehouse push fans out many items' worth of calls. Retries a 429 with
-  // exponential backoff (1s, 2s, 4s, 8s) instead of failing that item outright, since the limit is
+  // easy to hit when a warehouse push fans out many items' worth of calls, especially across many
+  // /api/create-opening-stock page requests in a row with no gap between them. Every call (first
+  // attempt and retry alike) passes through one shared, process-wide pacer below before it's sent,
+  // so concurrent items and separate HTTP requests all draw from the same real budget instead of
+  // each independently discovering the limit via 429 and racing their own retries against it.
+  // Retries a 429 with exponential backoff (1s, 2s, 4s, 8s) as a second line of defense for whatever
+  // the pacer doesn't catch (another process/person hitting the same org), since the limit is
   // time-based and almost always clears within a few seconds. A 401 forces one fresh token fetch and
   // retry — relevant once a client instance is reused across many requests over its process lifetime
   // (see index.js, which creates the client once at module load, not per request) and its access
   // token eventually expires.
+
+  // Paced to 80/min, not the real 100/min cap, so this client alone never eats the whole budget —
+  // leaves headroom for the Zoho web UI or another service (e.g. inventory-api) hitting the same org
+  // at the same time. A plain sliding-window queue: before sending, drop any sent-timestamp older
+  // than 60s, then wait until there's room for one more if already at the cap.
+  const RATE_WINDOW_MS = 60000;
+  const RATE_MAX_PER_WINDOW = 80;
+  const sentTimestamps = [];
+  let gateQueue = Promise.resolve();
+  function rateGate() {
+    const run = gateQueue.then(async () => {
+      while (true) {
+        const now = Date.now();
+        while (sentTimestamps.length && now - sentTimestamps[0] >= RATE_WINDOW_MS) sentTimestamps.shift();
+        if (sentTimestamps.length < RATE_MAX_PER_WINDOW) { sentTimestamps.push(now); return; }
+        const waitMs = RATE_WINDOW_MS - (now - sentTimestamps[0]) + 25;
+        await new Promise((r) => setTimeout(r, Math.max(waitMs, 25)));
+      }
+    });
+    // Keep the queue chain alive even if this particular caller's wait throws for some other
+    // reason, so one failure can't wedge every call after it waiting on a broken promise forever.
+    gateQueue = run.catch(() => {});
+    return run;
+  }
+
   const RATE_LIMIT_RETRIES = 4;
   async function call(path, opts = {}, attempt = 0, triedRefresh = false) {
     const t = await getAccessToken();
     const url = `${ZOHO_API_DOMAIN}${path}${path.includes('?') ? '&' : '?'}organization_id=${ZOHO_ORG_ID}`;
+    await rateGate();
     console.log(`[zoho] -> ${opts.method || 'GET'} ${path}`);
     const res = await fetchWithTimeout(url, {
       ...opts,

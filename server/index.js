@@ -689,10 +689,12 @@ async function syncItemToZoho({ item, tag }, { zoho, commit, targetWarehouse, re
   }
 }
 
-// Runs a chunk of items through syncItemToZoho with bounded concurrency. Zoho Inventory caps an
-// organization at 100 requests/minute AND a small number of concurrent requests (as low as 5 on its
-// Free plan) — 3 items at a time, each making several sequential calls itself, stays safely under
-// both without relying only on the 429 retry in zoho-client.mjs.
+// Runs a chunk of items through syncItemToZoho with bounded concurrency. Zoho Inventory also caps
+// an organization at a small number of concurrent requests (as low as 5 on its Free plan) — 3 items
+// at a time, each making several sequential calls itself, stays safely under that regardless of the
+// request/minute pacing, which zoho-client.mjs's shared rateGate() now enforces across every call
+// from this process (not just within one chunk), so many page requests back to back can't each
+// independently blow past the limit before any 429 ever comes back.
 const SYNC_CHUNK = 3;
 async function syncItemsToZoho(toSync, ctx) {
   for (let si = 0; si < toSync.length; si += SYNC_CHUNK) {
