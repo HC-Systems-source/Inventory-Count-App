@@ -108,6 +108,9 @@ export function createZohoClient(env = process.env) {
     }
     if (res.status === 429) {
       noteRateLimited();
+      let body = '';
+      try { body = await res.clone().text(); } catch { /* logging only, never block the retry on this */ }
+      console.log(`[zoho] 429 body for ${path}: ${body.slice(0, 300)}`);
       if (attempt >= RATE_LIMIT_RETRIES) throw new Error(`Zoho API rate-limited on ${path} after ${RATE_LIMIT_RETRIES} retries.`);
       await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
       return call(path, opts, attempt + 1, triedRefresh);
