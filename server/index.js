@@ -117,16 +117,6 @@ app.get('/api/merge-map', (req, res) => {
   res.json({ merge: [...CUSTOMIZED_ITEM_MERGE_MAP.entries()].map(([manualId, target]) => ({ manualId, target })) });
 });
 
-// TEMP diagnostic, to be removed right after use — checking whether any table already caches Zoho's
-// own existing bin list, before deciding whether the Bins CSV export needs a live call to compare
-// against it.
-app.get('/api/_tmp_tables', async (req, res, next) => {
-  try {
-    const { rows } = await pool.query("select table_name from information_schema.tables where table_schema = 'public' order by table_name");
-    res.json(rows.map((r) => r.table_name));
-  } catch (ex) { next(ex); }
-});
-
 // Three independent counters (see schema.sql) so a device only has to reload whichever table
 // actually changed, instead of always refetching the whole item catalog too.
 app.get('/api/version', async (req, res, next) => {
