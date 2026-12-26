@@ -45,28 +45,36 @@ export function createZohoClient(env = process.env) {
   // Zoho Inventory caps an organization at 100 API requests/minute (HTTP 429 once exceeded) —
   // easy to hit when a warehouse push fans out many items' worth of calls, especially across many
   // /api/create-opening-stock page requests in a row with no gap between them. Every call (first
-  // attempt and retry alike) passes through one shared, process-wide pacer below before it's sent,
-  // so concurrent items and separate HTTP requests all draw from the same real budget instead of
-  // each independently discovering the limit via 429 and racing their own retries against it.
-  // Retries a 429 with exponential backoff (1s, 2s, 4s, 8s) as a second line of defense for whatever
-  // the pacer doesn't catch (another process/person hitting the same org), since the limit is
-  // time-based and almost always clears within a few seconds. A 401 forces one fresh token fetch and
-  // retry — relevant once a client instance is reused across many requests over its process lifetime
-  // (see index.js, which creates the client once at module load, not per request) and its access
-  // token eventually expires.
-
-  // Paced to 80/min, not the real 100/min cap, so this client alone never eats the whole budget —
-  // leaves headroom for the Zoho web UI or another service (e.g. inventory-api) hitting the same org
-  // at the same time. A plain sliding-window queue: before sending, drop any sent-timestamp older
-  // than 60s, then wait until there's room for one more if already at the cap.
+  // attempt and retry alike) passes through one shared, process-wide gate below before it's sent, so
+  // concurrent items and separate HTTP requests all draw from the same real budget AND all respect
+  // the same cooldown once Zoho actually starts saying 429 — not just independent per-call pacing.
+  //
+  // A pure send-rate pacer alone turned out not to be enough (seen live: paced sends still got 429
+  // repeatedly, in a loop that never recovered) — once Zoho's own counter is already over the edge
+  // (e.g. from a burst of calls made just before this process's own window started, or another
+  // process/person hitting the same org concurrently), a client that only limits its OWN new sends
+  // has no way to know that, and keeps sending into an already-blown budget. So this also tracks a
+  // shared "blocked until" deadline: any 429, from any call, immediately pushes that deadline out,
+  // and every call — including ones already past the send-rate check — must also wait for it before
+  // actually sending. This makes the whole process back off together and recover together, instead
+  // of each call rediscovering the same 429 independently and retrying on its own schedule.
   const RATE_WINDOW_MS = 60000;
-  const RATE_MAX_PER_WINDOW = 80;
+  const RATE_MAX_PER_WINDOW = 60; // stay well under the 100/min cap, with real headroom to spare
+  const COOLDOWN_MS = 15000; // after any 429, no call goes out again for at least this long
   const sentTimestamps = [];
+  let blockedUntil = 0;
   let gateQueue = Promise.resolve();
+  function noteRateLimited() {
+    blockedUntil = Math.max(blockedUntil, Date.now() + COOLDOWN_MS);
+  }
   function rateGate() {
     const run = gateQueue.then(async () => {
       while (true) {
         const now = Date.now();
+        if (blockedUntil > now) {
+          await new Promise((r) => setTimeout(r, blockedUntil - now + 25));
+          continue;
+        }
         while (sentTimestamps.length && now - sentTimestamps[0] >= RATE_WINDOW_MS) sentTimestamps.shift();
         if (sentTimestamps.length < RATE_MAX_PER_WINDOW) { sentTimestamps.push(now); return; }
         const waitMs = RATE_WINDOW_MS - (now - sentTimestamps[0]) + 25;
@@ -79,7 +87,11 @@ export function createZohoClient(env = process.env) {
     return run;
   }
 
-  const RATE_LIMIT_RETRIES = 4;
+  // Each 429 still backs off its own retry (1s, 2s, 4s, 8s, 16s, 32s) on top of the shared cooldown
+  // above — belt-and-suspenders for a single stubborn item once the rest of the process has
+  // recovered. Raised from 4 to 6 retries since the shared cooldown now does most of the real work;
+  // this is just extra patience for whichever item happens to retry right as a cooldown is ending.
+  const RATE_LIMIT_RETRIES = 6;
   async function call(path, opts = {}, attempt = 0, triedRefresh = false) {
     const t = await getAccessToken();
     const url = `${ZOHO_API_DOMAIN}${path}${path.includes('?') ? '&' : '?'}organization_id=${ZOHO_ORG_ID}`;
@@ -95,6 +107,7 @@ export function createZohoClient(env = process.env) {
       return call(path, opts, attempt, true);
     }
     if (res.status === 429) {
+      noteRateLimited();
       if (attempt >= RATE_LIMIT_RETRIES) throw new Error(`Zoho API rate-limited on ${path} after ${RATE_LIMIT_RETRIES} retries.`);
       await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
       return call(path, opts, attempt + 1, triedRefresh);
