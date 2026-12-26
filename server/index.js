@@ -787,6 +787,34 @@ const MERGE_PHASE_IDS = [
 // (warehouse, category, bin name) instead of once per item — a warehouse has at most a few hundred
 // distinct bins (HC WH3 BAESA has 265+), far fewer than its items, so this safely runs as one pass
 // with no pagination needed.
+// Same distinct (warehouse, category, bin) discovery as /api/ensure-bins below, but with zero Zoho
+// calls at all — just the local query plus the same zoneForBin() mapping — so it works even while
+// Zoho's own API call quota is exhausted (see /api/ensure-bins' own comment). Matches the columns of
+// Zoho's own Bins import template (Bin Name, Warehouse Name, Status, Zone Name, Description) so the
+// CSV this produces can be uploaded there directly, same idea as the Opening Balance CSV export.
+app.get('/api/bins-csv-preview', async (req, res, next) => {
+  const wh = String(req.query?.warehouse || '').trim();
+  if (!wh || !VALID_CYCLE_WAREHOUSES.has(wh)) {
+    return res.status(400).json({ error: `Invalid warehouse "${wh}". Must be one of: ${[...VALID_CYCLE_WAREHOUSES].join(', ')}.` });
+  }
+  if (!warehouseHasBins(wh)) return res.json({ warehouse: wh, rows: [] });
+  try {
+    const { rows } = await pool.query(`
+      select distinct coalesce(nullif(i.category, ''), 'Default Zone') as category,
+             trim(bc.bin_location) as bin_name
+      from bin_counts bc join items i on i.id = bc.item_id
+      join count_sessions cs on cs.id = bc.session_id and cs.mode = 'opening_stock'
+      where bc.submitted = 1 and i.source <> 'manual' and trim(coalesce(bc.bin_location, '')) <> ''
+        and lower(trim(coalesce(nullif(bc.warehouse, ''), i.warehouse))) = lower($1)
+      order by bin_name
+    `, [wh]);
+    const out = rows.map(({ category, bin_name }) => ({
+      bin_name, warehouse: wh, zone: zoneForBin(wh, category, bin_name),
+    }));
+    res.json({ warehouse: wh, rows: out });
+  } catch (ex) { next(ex); }
+});
+
 app.post('/api/ensure-bins', async (req, res, next) => {
   const wh = String(req.body?.warehouse || '').trim();
   if (!wh || !VALID_CYCLE_WAREHOUSES.has(wh)) {

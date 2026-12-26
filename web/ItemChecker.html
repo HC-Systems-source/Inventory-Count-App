@@ -82,6 +82,7 @@
           <button data-export="csv" class="block w-full px-4 py-2 text-left hover:bg-slate-100">CSV (.csv)</button>
           <button data-export="db" class="block w-full px-4 py-2 text-left hover:bg-slate-100">SQLite backup (.db)</button>
           <button data-export="zoho" class="block w-full border-t border-slate-100 px-4 py-2 text-left hover:bg-slate-100">Zoho Opening Balance (.csv)</button>
+          <button data-export="zoho-bins" class="block w-full px-4 py-2 text-left hover:bg-slate-100">Zoho Bins (.csv)</button>
         </div>
       </div>
       <button id="btnCreateOpeningStock" class="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs sm:text-sm font-medium hover:bg-white/20 active:bg-white/30">Create Opening Stock</button>
@@ -632,6 +633,48 @@
         <button type="button" data-close class="rounded-lg px-4 py-2 text-sm hover:bg-slate-100">Close</button>
         <button type="button" id="zohoPreviewEnsureBins" class="rounded-lg border border-teal-700 px-4 py-2 text-sm font-semibold text-teal-700 hover:bg-teal-50">Create missing bins in Zoho</button>
         <button type="button" id="zohoPreviewDownload" class="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800">Download CSV</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Zoho Bins CSV: lists every bin a warehouse's submitted counts reference that isn't necessarily
+     in Zoho yet, in Zoho's own Bins import template columns — a local-only alternative to "Create
+     missing bins in Zoho" (same bin/zone logic, server-side, but zero live Zoho calls), for when
+     Zoho's API call quota is exhausted or a live push isn't wanted yet. -->
+<div id="zohoBinsPreviewModal" class="modal-bg fixed inset-0 z-40 hidden items-center justify-center p-4">
+  <div class="flex max-h-[85vh] w-full max-w-xl flex-col rounded-xl bg-white shadow-xl">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
+      <div>
+        <h2 class="text-lg font-semibold">Zoho Bins preview</h2>
+        <p id="zohoBinsPreviewSummary" class="text-sm text-slate-500"></p>
+      </div>
+      <div class="flex items-center gap-2">
+        <select id="zohoBinsPreviewWarehouse" aria-label="Warehouse" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-800 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500">
+          <option value="HC WH3 BAESA">HC WH3 BAESA</option>
+          <option value="HC WH1 BANAWE">HC WH1 BANAWE</option>
+          <option value="HC WH2 SPEAKER">HC WH2 SPEAKER</option>
+        </select>
+        <button type="button" data-close aria-label="Close" class="rounded-lg px-2 text-2xl leading-none text-slate-400 hover:bg-slate-100">×</button>
+      </div>
+    </div>
+    <div class="flex-1 overflow-auto px-5 py-3">
+      <table class="w-full text-left text-sm">
+        <thead class="sticky top-0 bg-white text-xs font-semibold uppercase tracking-wide text-slate-500">
+          <tr>
+            <th class="px-3 py-1.5">Bin Name</th>
+            <th class="px-3 py-1.5">Warehouse Name</th>
+            <th class="px-3 py-1.5">Zone Name</th>
+          </tr>
+        </thead>
+        <tbody id="zohoBinsPreviewBody"></tbody>
+      </table>
+    </div>
+    <div class="flex items-center justify-between gap-3 border-t border-slate-100 px-5 py-3">
+      <p class="text-xs text-slate-400">Status = Active · Description left blank · a bin already in Zoho is harmless to re-import</p>
+      <div class="flex shrink-0 gap-2">
+        <button type="button" data-close class="rounded-lg px-4 py-2 text-sm hover:bg-slate-100">Close</button>
+        <button type="button" id="zohoBinsPreviewDownload" class="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800">Download CSV</button>
       </div>
     </div>
   </div>
@@ -3973,6 +4016,51 @@ $('#zohoPreviewEnsureBins')?.addEventListener('click', async () => {
   }
 });
 
+// Zoho's own Bins import template columns (see sample_bins.csv) — Status is always 'Active' and
+// Description is always left blank, since neither is tracked locally; a bin already in Zoho is
+// harmless to re-import, so this doesn't need to check what already exists there first the way
+// "Create missing bins in Zoho" does.
+const ZOHO_BINS_HEADERS = ['Bin Name', 'Warehouse Name', 'Status', 'Zone Name', 'Description'];
+let zohoBinsPreviewRows = [];
+async function loadZohoBinsPreview() {
+  const wh = $('#zohoBinsPreviewWarehouse')?.value || 'HC WH3 BAESA';
+  $('#zohoBinsPreviewSummary').textContent = 'Loading…';
+  $('#zohoBinsPreviewBody').innerHTML = '';
+  $('#zohoBinsPreviewDownload').disabled = true;
+  try {
+    const r = await apiFetch(`/api/bins-csv-preview?warehouse=${encodeURIComponent(wh)}`);
+    zohoBinsPreviewRows = r.rows || [];
+    if (!zohoBinsPreviewRows.length) {
+      $('#zohoBinsPreviewSummary').textContent = `No submitted bins for ${wh} yet.`;
+      return;
+    }
+    $('#zohoBinsPreviewDownload').disabled = false;
+    $('#zohoBinsPreviewSummary').textContent = `${wh} · ${fmt(zohoBinsPreviewRows.length)} bin${zohoBinsPreviewRows.length === 1 ? '' : 's'}`;
+    $('#zohoBinsPreviewBody').innerHTML = zohoBinsPreviewRows.map((r) => `
+      <tr class="border-b border-slate-100">
+        <td class="px-3 py-1.5">${esc(r.bin_name)}</td>
+        <td class="px-3 py-1.5">${esc(r.warehouse)}</td>
+        <td class="px-3 py-1.5">${esc(r.zone)}</td>
+      </tr>`).join('');
+  } catch (ex) {
+    $('#zohoBinsPreviewSummary').textContent = `Could not load: ${ex.message}`;
+  }
+}
+function exportZohoBins() {
+  const wh = $('#zohoBinsPreviewWarehouse')?.value || 'HC WH3 BAESA';
+  if (!zohoBinsPreviewRows.length) { toast('No bins to export for this warehouse.', 'error'); return; }
+  const aoa = [ZOHO_BINS_HEADERS, ...zohoBinsPreviewRows.map((r) => [r.bin_name, r.warehouse, 'Active', r.zone, ''])];
+  const csv = XLSX.utils.sheet_to_csv(XLSX.utils.aoa_to_sheet(aoa));
+  download(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), `Zoho_Bins_${wh.replace(/[^a-z0-9]+/gi, '-')}_${today()}.csv`);
+  toast(`Exported ${fmt(zohoBinsPreviewRows.length)} bins for Zoho (${wh})`);
+}
+function openZohoBinsPreview() {
+  openModal('#zohoBinsPreviewModal');
+  loadZohoBinsPreview();
+}
+$('#zohoBinsPreviewWarehouse')?.addEventListener('change', loadZohoBinsPreview);
+$('#zohoBinsPreviewDownload')?.addEventListener('click', () => { exportZohoBins(); closeModal('#zohoBinsPreviewModal'); });
+
 // ---------- Create Opening Stock (Zoho API) ----------
 // Server-side equivalent of zoho-sync.mjs, triggered from the web app instead of a terminal.
 // Supports per-warehouse uploads while preserving other warehouses' existing Zoho opening stock.
@@ -4635,6 +4723,7 @@ function exportAs(kind) {
     return;
   }
   if (kind === 'zoho') { openZohoPreview(); return; }
+  if (kind === 'zoho-bins') { openZohoBinsPreview(); return; }
   const rows = exportRows();
   if (kind === 'xlsx') {
     const wb = XLSX.utils.book_new();
